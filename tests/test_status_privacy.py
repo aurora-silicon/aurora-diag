@@ -140,7 +140,13 @@ class StatusAndAudio(Base):
         w(self.root, "/proc/device-tree/chosen/asahi,m1n1-stage2-version", "v1.4.21\0")
         doc = status.build(Machine(), api=False, timeout=10)
         self.assertEqual(doc["schema"], "aurora-diag/status")
-        self.assertEqual(doc["software"]["boot_chain"].get("asahi,m1n1-stage2-version"), "v1.4.21")
+        # LEGACY-ASAHI(2027-02-28): a pre-rename aura's name is reported under the aurora, name.
+        self.assertEqual(doc["software"]["boot_chain"].get("aurora,aura-stage2-version"), "v1.4.21")
+        self.assertNotIn("asahi,m1n1-stage2-version", doc["software"]["boot_chain"])
+        self.assertNotIn("asahi,m1n1-stage2-version", doc["software"]["chosen"])
+        w(self.root, "/proc/device-tree/chosen/aurora,aura-stage2-version", "v1.5.0\0")
+        self.assertEqual(status.build(Machine(), api=False, timeout=10)["software"]["boot_chain"]
+                         .get("aurora,aura-stage2-version"), "v1.5.0")
         self.assertIn("Touch ID", [r["block"] for r in doc["hardware"]])
         self.assertTrue(all(set(r) >= {"block", "reported", "working", "state", "firmware"} for r in doc["hardware"]))
         text = status.text(doc)

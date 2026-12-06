@@ -398,7 +398,9 @@ class Check:
             self.facts["aid"] = aid
         else:
             self.row(g, "AID (ADT acoustic-id)", INFO, "unavailable: %s" % why)
-        sp = read("/proc/device-tree/chosen/asahi,speaker-id", binary=True)
+        sp = read("/proc/device-tree/chosen/aurora,speaker-id", binary=True)
+        if sp is None:  # LEGACY-ASAHI(2027-02-28): aura before the rename writes only asahi,speaker-id
+            sp = read("/proc/device-tree/chosen/asahi,speaker-id", binary=True)
         self.row(g, "speaker-id (/chosen)", INFO, str(int.from_bytes(sp, "big")) if sp and len(sp) == 4 else "not exported by this boot chain")
         for d in ("/lib/firmware/vendor/apple/audio-tuning", "/run/aurora-firmware/vendorfw/apple/audio-tuning"):
             m = read(d + "/manifest.json")

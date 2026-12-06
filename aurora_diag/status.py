@@ -27,6 +27,7 @@ import subprocess
 import time
 
 from . import __version__, sections, subsystems, sysfs
+from .machine import chosen_name
 from .probe import timed
 
 SCHEMA = "aurora-diag/status"
@@ -102,7 +103,7 @@ def software(machine, gpu_mesa=None):
     fw = machine.firmware()
     chosen = {}
     for p in sysfs.listdir("/proc/device-tree/chosen"):
-        if re.search(r"(firmware|fw|iboot).*version|version", p, re.I) and p not in fw:
+        if re.search(r"(firmware|fw|iboot).*version|version", p, re.I) and chosen_name(p) not in fw:
             chosen[p] = sysfs.dt_value("/proc/device-tree/chosen/" + p)
     return {
         "distro": osr.get("PRETTY_NAME") or osr.get("NAME"),
