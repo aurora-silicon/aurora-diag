@@ -78,6 +78,7 @@ DEBUGFS_ALLOW = [
     re.compile(r"^wakeup_sources$"),
     re.compile(r"^usb/devices$"),
     re.compile(r"^dri/\d+/state$"),
+    re.compile(r"^dri/\d+/(aurora|asahi)_stats$"),
     re.compile(r"^remoteproc(/.*)?$"),
     re.compile(r"^macsmc(/.*)?$"),
     re.compile(r"^suspend_stats$"),

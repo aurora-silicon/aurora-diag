@@ -93,6 +93,8 @@ def build(root, compat=b"apple,j316s\0apple,t6000\0apple,arm-platform\0", fans_p
     w(root, "/sys/kernel/debug/apple-pmc/x/status", "static agents: 0xb\n", 0o444)
     w(root, "/sys/kernel/debug/aurora-g17/capacity", "pool 0\n", 0o444)
     w(root, "/sys/kernel/debug/asahi-g16/stats", "jobs 0\n", 0o444)
+    w(root, "/sys/kernel/debug/dri/1/aurora_stats", "aurora_stats_v1\nmessages count=0\n", 0o444)
+    w(root, "/sys/kernel/debug/dri/0/asahi_stats", "asahi_stats_v1\nmessages count=0\n", 0o444)
     w(root, "/sys/kernel/debug/tracing/trace_pipe", "never read\n", 0o444)
     w(root, "/run/speakerguardd/state",
       "speakerguardd-state 2\nboottime_ns 9\ncovered_ns 9\narmed 1\nreleased 0\n"
@@ -142,6 +144,8 @@ class TestRead(Base):
         self.assertIn("debugfs.apple-pmc/x/status", ids)
         self.assertIn("debugfs.aurora-g17/capacity", ids)
         self.assertIn("debugfs.asahi-g16/stats", ids)
+        self.assertIn("debugfs.dri/1/aurora_stats", ids)
+        self.assertIn("debugfs.dri/0/asahi_stats", ids)
         self.assertFalse(any("tracing" in i for i in ids))
 
     def test_speakerguardd_state(self):
