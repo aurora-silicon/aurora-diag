@@ -201,5 +201,65 @@ class OneLiner(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.ran(), [])
 
+
+class SpeakerOwnerVerdict(unittest.TestCase):
+    """speakerguardd v2 is the published default; legacy daemons warn."""
+
+    def _run_group_a(self, unit_states, kmsg):
+        from unittest import mock
+        checker = djcheck.Check("tester", lambda s: s, "rpm")
+        checker.sense_pcm = lambda: {"id": "AppleJ316", "card": 0, "dev": 2, "pcm": "hw:0,2",
+                                     "wants": [djcheck.V2]}
+        checker.avc = lambda g: None
+        checker.pk = mock.Mock()
+        checker.pk.version.return_value = None
+
+        def fake_unit_state(u):
+            return unit_states.get(u, {"ActiveState": "inactive", "SubState": "dead", "NRestarts": "0"})
+
+        def fake_out(cmd, timeout=15):
+            if cmd[0] == "journalctl" and "-k" in cmd:
+                return kmsg
+            return ""
+
+        def fake_read(path, binary=False):
+            if path.endswith("/status"):
+                return "state: RUNNING\n"
+            return None
+
+        with mock.patch.object(djcheck, "unit_state", side_effect=fake_unit_state), \
+             mock.patch.object(djcheck, "out", side_effect=fake_out), \
+             mock.patch.object(djcheck, "read", side_effect=fake_read):
+            checker.speaker_fix()
+        return {r["check"]: (r["status"], r["detail"]) for r in checker.rows}
+
+    def test_v2_passes(self):
+        rows = self._run_group_a(
+            {djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"}},
+            "macaudio: Speaker protection granted",
+        )
+        self.assertEqual(rows["protection daemon active"][0], djcheck.PASS)
+        self.assertIn(djcheck.V2, rows["protection daemon active"][1])
+
+    def test_legacy_speakersafetyd_warns(self):
+        rows = self._run_group_a(
+            {"speakersafetyd.service": {"ActiveState": "active", "SubState": "running", "NRestarts": "0"}},
+            "macaudio: Speaker volumes unlocked",
+        )
+        self.assertEqual(rows["protection daemon active"][0], djcheck.WARN)
+        self.assertIn("legacy", rows["protection daemon active"][1])
+
+    def test_multiple_active_warns(self):
+        rows = self._run_group_a(
+            {
+                djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"},
+                "speakersafetyd.service": {"ActiveState": "active", "SubState": "running", "NRestarts": "0"},
+            },
+            "macaudio: Speaker protection granted",
+        )
+        self.assertEqual(rows["protection daemon active"][0], djcheck.WARN)
+        self.assertIn("multiple", rows["protection daemon active"][1])
+
+
 if __name__ == "__main__":
     unittest.main()
