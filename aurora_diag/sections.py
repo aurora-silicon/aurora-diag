@@ -653,7 +653,7 @@ def audio_section(rs=None):
                     hottest = max(hottest or -1e9, r["value"])
             rows.append(row)
         title = {"speaker": "Speakers (speakerguardd model: coil and magnet temperature, power, measured V)",
-                 "asahi": "Reference model (asahi): temperatures, holds, gain",
+                 "asahi": "Reference model (legacy): temperatures, holds, gain",
                  "shadow": "Shadow governor"}.get(blk, blk)
         tables.append(table(title, ["speaker"] + fields, rows))
     amps = []

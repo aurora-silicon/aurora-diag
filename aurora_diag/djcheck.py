@@ -167,7 +167,7 @@ def boot_time():
     return None
 
 
-# -- ADT (read only; the same layout m1n1 documents) ----------------------------
+# -- ADT (read only; the same layout aura documents) ----------------------------
 
 def adt_path():
     for line in (read("/proc/mtd") or "").splitlines():
@@ -319,20 +319,22 @@ class Check:
             self.row(g, "speaker sense PCM", FAIL, "no speaker sense PCM (no macaudio sound card?)")
             return
         self.row(g, "speaker card", INFO, "%s, sense PCM %s" % (s["id"], s["pcm"]))
-        st = {u: unit_state(u) for u in LEGACY + (V2,)}
-        active = [u for u in LEGACY + (V2,) if st[u].get("ActiveState") == "active"]
+        st = {u: unit_state(u) for u in (V2,) + LEGACY}
+        active = [u for u in (V2,) + LEGACY if st[u].get("ActiveState") == "active"]
         self.facts["units"] = st
         owner = active[0] if active else (s["wants"][0] if s["wants"] else None)
         self.facts["owner"] = owner
         label = "protection daemon active"
         if not active:
             self.row(g, label, FAIL, "none of %s is running (udev wants: %s)" % (
-                ", ".join(LEGACY + (V2,)), " ".join(s["wants"]) or "nothing"))
+                ", ".join((V2,) + LEGACY), " ".join(s["wants"]) or "nothing"))
+        elif len(active) > 1:
+            self.row(g, label, WARN, "multiple speaker protection daemons active: %s" % ", ".join(active))
         elif owner == V2:
-            self.row(g, label, WARN, "speakerguardd v2 owns the speakers (not the published default; "
-                     "the published stack runs speakersafetyd or speakerguardd 0.1)")
-        else:
             self.row(g, label, PASS, "%s (%s)" % (owner, st[owner].get("SubState")))
+        else:
+            self.row(g, label, WARN, "%s (%s; legacy speaker protection — "
+                     "the published default is speakerguardd v2)" % (owner, st[owner].get("SubState")))
         if owner:
             r = st[owner].get("NRestarts", "?")
             self.row(g, "%s restarts this boot" % owner.replace(".service", ""), PASS if r == "0" else FAIL, r)
