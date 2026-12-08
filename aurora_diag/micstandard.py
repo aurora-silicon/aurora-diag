@@ -4,7 +4,8 @@ standard (the kernel's Documentation/sound/soc/apple-microphones.rst and
 speakerguardd's microphone graph)?
 
 Kernel ALSA: one card, driver aop_audio, id Apple<chassis>Mic, short and
-long name "<machine-kind> <chassis> Microphones", PCM 0 "hpai" named "HQAI
+long name "<machine-kind> Microphones" (no board code: the desktop names
+the device after it), PCM 0 "hpai" named "HQAI
 (High Quality Array Interface)", PCM 1 "lpai" named "LPMic (Low-Power
 Microphone)", and the components hqai:<n>ch@<rate> / lpmic:<n>ch@<rate>.
 
@@ -175,9 +176,10 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
         return 1, rows
     row(True, "card id Apple%sMic" % ch, card["id"])
     row(card["driver"] == "aop_audio", "card driver aop_audio", card["driver"])
-    want = "%s %s Microphones" % (kind, ch) if kind else None
-    name_ok = card["short"] == card["long"] and (card["long"] == want if want else card["long"].endswith(" %s Microphones" % ch))
-    row(name_ok, "card name \"%s\"" % (want or "<Mac> %s Microphones" % ch), "short %r, long %r" % (card["short"], card["long"]))
+    want = "%s Microphones" % kind if kind else None
+    name_ok = card["short"] == card["long"] and (card["long"] == want if want else (
+        card["long"].endswith(" Microphones") and not BOARD_CODE.search(card["long"])))
+    row(name_ok, "card name \"%s\"" % (want or "<Mac> Microphones"), "short %r, long %r" % (card["short"], card["long"]))
     pcms = capture_pcms(proc, card["id"])
     row(pcms.get(0) == HQAI, "device 0 = %s %r" % HQAI, repr(pcms.get(0)))
     row(pcms.get(1) == LPMIC, "device 1 = %s %r" % LPMIC,
