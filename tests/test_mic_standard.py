@@ -22,7 +22,7 @@ def write(path, data):
 
 
 class Fake:
-    def __init__(self, t, card="AppleJ615Mic", short="MacBook Air J615 Microphones", driver="aop_audio",
+    def __init__(self, t, card="AppleJ615Mic", short="MacBook Air Microphones", driver="aop_audio",
                  pcms=((0, "hpai", "HQAI (High Quality Array Interface)"), (1, "lpai", "LPMic (Low-Power Microphone)")),
                  chassis="J615", mic=True):
         self.proc, self.dt = os.path.join(t, "proc"), os.path.join(t, "dt")
@@ -82,7 +82,7 @@ class MicStandard(unittest.TestCase):
 
     def test_a_missing_lpmic_and_a_generic_node_fail(self):
         with tempfile.TemporaryDirectory() as t:
-            f = Fake(t, card="AppleK114Mic", short="MacBook Pro K114 Microphones", chassis="K114",
+            f = Fake(t, card="AppleK114Mic", short="MacBook Pro Microphones", chassis="K114",
                      pcms=((0, "hpai", "HQAI (High Quality Array Interface)"),))
             generic = [{"node.name": "alsa_input.platform-audio.6.auto.multichannel-input", "media.class": "Audio/Source",
                         "node.description": "Built-in Audio Multichannel", "alsa.id": "AppleK114Mic"}]
@@ -123,6 +123,17 @@ class MicStandard(unittest.TestCase):
             self.assertEqual(self.failed(rows), ["no board code in the Mac's device names"])
             ok = {"node.name": "sgv2.voicing.j615", "node.description": "MacBook Air Speakers", "media.class": "Audio/Sink"}
             self.assertEqual(self.run_check(Fake(t), sources=GOOD + [ok])[0], 0)
+
+    def test_a_board_code_in_the_card_name_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            st, rows = self.run_check(Fake(t, short="MacBook Air J615 Microphones"))
+            self.assertEqual(self.failed(rows), ['card name "MacBook Air Microphones"'])
+        with tempfile.TemporaryDirectory() as t:
+            # no device-tree node to give the machine kind: still no board code
+            st, rows = self.run_check(Fake(t, short="MacBook Air J615 Microphones", mic=False))
+            self.assertIn('card name "<Mac> Microphones"', self.failed(rows))
+        with tempfile.TemporaryDirectory() as t:
+            self.assertNotIn('card name "<Mac> Microphones"', self.failed(self.run_check(Fake(t, mic=False))[1]))
 
     def test_the_default_is_the_built_in_or_an_external_choice(self):
         with tempfile.TemporaryDirectory() as t:
