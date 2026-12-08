@@ -95,6 +95,9 @@ class TestDiscovery(Tree):
         inv = pd.inventory(self.root, query=lambda d: None)
         self.assertFalse(inv[pd.MIC_LP]["available"])
         self.assertIn("lpai", inv[pd.MIC_LP]["why"])
+        # A Mac with the main mic but no LP PCM: a kernel gap, not a failure.
+        self.assertTrue(inv[pd.MIC_LP]["known_gap"])
+        self.assertIn("known gap, not a failure", inv[pd.MIC_LP]["why"])
 
     def test_mac_mini_has_nothing_and_says_why(self):
         q = self.mac(J473_PCM, card_ids=("AppleJ473",))
@@ -103,6 +106,7 @@ class TestDiscovery(Tree):
             self.assertFalse(inv[kind]["available"], kind)
             self.assertTrue(inv[kind]["why"])
         self.assertIn("no built-in microphone", inv[pd.MIC_HQ]["why"])
+        self.assertNotIn("known_gap", inv[pd.MIC_LP])
 
     def test_no_card_id_falls_back_to_numbers(self):
         w(self.root, "/proc/asound/pcm", J616S_PCM)
@@ -209,6 +213,41 @@ class TestPipelines(unittest.TestCase):
         self.assertEqual(pd.pick_hq_target(nodes), "sgv2.mic.j616")
         self.assertEqual(pd.pick_hq_target(nodes[:1]), "alsa_input.platform-sound.RawMics")
         self.assertIsNone(pd.pick_hq_target(nodes[2:]))
+
+    def test_hq_target_matches_the_pcm_by_card_and_device(self):
+        # K114s: PipeWire's node for the hpai PCM has no api.alsa.pcm.id, and
+        # alsa.id is the card id. It is the main mic by card + device number.
+        k114 = {"info": {"props": {"media.class": "Audio/Source", "alsa.card": 0, "alsa.device": 0,
+                                   "alsa.id": "AppleK114HPAI", "alsa.name": "Microphone Array",
+                                   "api.alsa.pcm.card": 0, "api.alsa.pcm.stream": "capture",
+                                   "node.name": "alsa_input.platform-audio.6.auto.multichannel-input"}}}
+        usb = {"info": {"props": {"media.class": "Audio/Source", "alsa.card": 2, "alsa.device": 0,
+                                  "node.name": "alsa_input.usb-mic"}}}
+        mic = {"card": 0, "device": 0}
+        self.assertEqual(pd.pick_hq_target([usb, k114], mic), "alsa_input.platform-audio.6.auto.multichannel-input")
+        self.assertIsNone(pd.pick_hq_target([usb], mic))
+        self.assertIsNone(pd.pick_hq_target([k114], {"card": 0, "device": 1}))
+        # The raw sgv2 array is never the target, the processed one is.
+        raw = {"info": {"props": {"media.class": "Audio/Source", "node.name": "sgv2.mic.raw.j616"}}}
+        self.assertIsNone(pd.pick_hq_target([raw]))
+
+    def test_hq_target_waits_for_the_node(self):
+        graphs = [None, [], [{"info": {"props": {"media.class": "Audio/Source", "node.name": "sgv2.mic.j615"}}}]]
+        t = [0.0]
+
+        def sleep(d):
+            t[0] += d
+        got = pd.hq_target(wait=4, nodes=lambda: graphs.pop(0), sleep=sleep, clock=lambda: t[0])
+        self.assertEqual(got, "sgv2.mic.j615")
+        self.assertEqual(t[0], 1.0)
+
+    def test_hq_target_gives_up_after_the_wait(self):
+        t = [0.0]
+
+        def sleep(d):
+            t[0] += d
+        self.assertIsNone(pd.hq_target(wait=2, nodes=lambda: [], sleep=sleep, clock=lambda: t[0]))
+        self.assertEqual(t[0], 2.0)
 
     def test_level_peak(self):
         s = ("level, endtime=(guint64)100000000, rms=(GValueArray)< -50.1, -49 >, "
@@ -353,13 +392,26 @@ class TestDetails(Tree):
         q = self.mac(J616S_PCM, videos=[("apple-display-scaler", None), ("apple-isp", None)])
         self.assertEqual([c.name for c in pd.find_cameras(self.root, query=q)], ["apple-isp"])
 
-    def test_hq_without_pipewire_target_never_uses_the_default_source(self):
+    def test_hq_without_pipewire_node_opens_the_hpai_pcm_not_the_default_source(self):
         q = self.mac(J616S_PCM)
         inv = pd.inventory(self.root, query=q)
         with mock.patch.object(pd, "hq_target", return_value=None):
             s = pd.source_for(pd.MIC_HQ, inv, root=self.root)
-        self.assertEqual(s.state, "error")
-        self.assertIn("no source for the built-in microphone", s.detail)
+        self.assertEqual(s.state, "off")
+        self.assertEqual(s.route, "alsa")
+        self.assertEqual(s.dev, "hw:CARD=AppleJ616HPAI,DEV=0")
+        self.assertIsNone(s.target)
+        self.assertIn("/dev/snd/pcmC0D0c", s.nodes)
+        t = pd.pipeline_text(pd.MIC_HQ, s.dev, False, False, s.target)
+        self.assertTrue(t.startswith("alsasrc name=src device=hw:CARD=AppleJ616HPAI,DEV=0"))
+        self.assertNotIn("pipewiresrc", t)
+
+    def test_hq_with_pipewire_node_records_from_it(self):
+        q = self.mac(J616S_PCM)
+        inv = pd.inventory(self.root, query=q)
+        with mock.patch.object(pd, "hq_target", return_value="sgv2.mic.j616"):
+            s = pd.source_for(pd.MIC_HQ, inv, root=self.root)
+        self.assertEqual((s.route, s.target, s.dev), ("pipewire", "sgv2.mic.j616", None))
 
     def test_hq_stall_with_closed_pcm_reads_as_gate(self):
         self.mac(J616S_PCM)
