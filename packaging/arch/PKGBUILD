@@ -17,6 +17,7 @@ optdepends=('alsa-utils: ALSA control readout'
             'bluez-utils: Bluetooth controller and paired devices'
             'python-gobject: privacy demo'
             'gtk4: privacy demo window'
+            'gst-plugins-base: privacy demo camera conversion and ALSA microphone'
             'gst-plugins-good: privacy demo (camera and microphones)'
             'gst-plugin-gtk4: privacy demo camera picture'
             'gst-plugin-pipewire: privacy demo main microphone')

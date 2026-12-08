@@ -18,6 +18,7 @@ Recommends: smartmontools
 Recommends: bluez
 Recommends: python3-gobject
 Recommends: gtk4
+Recommends: gstreamer1-plugins-base
 Recommends: gstreamer1-plugins-good
 Recommends: gstreamer1-plugin-gtk4
 Recommends: pipewire-gstreamer
