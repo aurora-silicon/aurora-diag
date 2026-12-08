@@ -627,8 +627,13 @@ class Source:
                 "max_peak_db": None if self.max_peak_db is None else round(self.max_peak_db, 1)}
 
 
-def source_for(kind, inv, loopback=False, preview=False, on_change=None, root="/"):
-    """A Source for kind on this Mac, or None when it lacks the device."""
+LOOKUP = object()
+
+
+def source_for(kind, inv, loopback=False, preview=False, on_change=None, root="/", target=LOOKUP):
+    """A Source for kind on this Mac, or None when it lacks the device. For
+    the main microphone, target is the PipeWire node when the caller has
+    already looked it up (None: PipeWire has none)."""
     entry = inv.get(kind) or {}
     if not entry.get("available"):
         return None
@@ -639,7 +644,8 @@ def source_for(kind, inv, loopback=False, preview=False, on_change=None, root="/
     if kind == MIC_LP:
         nodes = ("/dev/snd/controlC%d" % entry["card"], "/dev/snd/pcmC%dD%dc" % (entry["card"], entry["device"]))
         return Source(kind, entry["alsa"], loopback=loopback, on_change=on_change, pcm_status=status, nodes=nodes)
-    target = hq_target(entry)
+    if target is LOOKUP:
+        target = hq_target(entry)
     if target is None:
         # PipeWire has no node for it (no session, or the device is not
         # published): open the built-in microphone PCM directly, by its ALSA

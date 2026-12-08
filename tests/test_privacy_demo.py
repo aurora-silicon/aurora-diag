@@ -406,6 +406,16 @@ class TestDetails(Tree):
         self.assertTrue(t.startswith("alsasrc name=src device=hw:CARD=AppleJ616HPAI,DEV=0"))
         self.assertNotIn("pipewiresrc", t)
 
+    def test_hq_target_looked_up_by_the_caller_is_used_as_is(self):
+        # The window looks the node up in a thread and hands it over.
+        q = self.mac(J616S_PCM)
+        inv = pd.inventory(self.root, query=q)
+        with mock.patch.object(pd, "hq_target", side_effect=AssertionError("looked up twice")):
+            s = pd.source_for(pd.MIC_HQ, inv, root=self.root, target="sgv2.mic.j616")
+            self.assertEqual((s.route, s.target), ("pipewire", "sgv2.mic.j616"))
+            s = pd.source_for(pd.MIC_HQ, inv, root=self.root, target=None)
+            self.assertEqual((s.route, s.dev), ("alsa", "hw:CARD=AppleJ616HPAI,DEV=0"))
+
     def test_hq_with_pipewire_node_records_from_it(self):
         q = self.mac(J616S_PCM)
         inv = pd.inventory(self.root, query=q)

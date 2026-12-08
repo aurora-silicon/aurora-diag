@@ -2,6 +2,7 @@
 """The privacy demo window (GTK 4). The logic is in privacydemo.py."""
 
 import sys
+import threading
 
 from . import privacydemo as pd
 
@@ -65,6 +66,7 @@ class Row:
     def __init__(self, win, kind, Gtk):
         self.win, self.kind, self.Gtk = win, kind, Gtk
         self.src = None
+        self.looking = False
         entry = win.inv[kind]
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.box.add_css_class("pd-card")
@@ -127,31 +129,54 @@ class Row:
 
     def _toggle(self):
         if self.switch.get_active():
-            if self.src and self.src.pipe:
-                return
-            self.src = pd.source_for(self.kind, self.win.inv, loopback=self.kind != pd.CAMERA,
-                                     preview=self.kind == pd.CAMERA, on_change=lambda s: self.win.refresh())
-            if self.src is None:
+            if (self.src and self.src.pipe) or self.looking:
                 return
             if self.kind == pd.MIC_HQ:
+                # Asking PipeWire can take seconds (it waits for a session
+                # that is still starting): keep the window responsive.
+                self.looking = True
                 entry = self.win.inv[self.kind]
-                self.sub.set_label("%s, through PipeWire (%s)" % (entry["name"], self.src.target)
-                                   if self.src.route == "pipewire" else
-                                   "%s, directly from the ALSA PCM %s (PipeWire has no node for it)"
-                                   % (entry["name"], entry["alsa"]))
-            if self.src.state != "off" or not self.src.start():
+
+                def look():
+                    target = pd.hq_target(entry)
+                    self.win.GLib.idle_add(self._found, target)
+                threading.Thread(target=look, daemon=True).start()
                 self.win.refresh()
                 return
-            if self.preview is not None and self.src.paintable is not None:
-                self.preview.set_paintable(self.src.paintable)
-                self._show()
-            if self.loop is not None:
-                self.loop.set_sensitive(True)
-                self.vol.set_sensitive(True)
-                self._loopback()
+            self._begin(pd.LOOKUP)
         else:
             self.stop()
         self.win.refresh()
+
+    def _found(self, target):
+        self.looking = False
+        if self.switch.get_active():  # still wanted
+            self._begin(target)
+        self.win.refresh()
+        return False
+
+    def _begin(self, target):
+        self.src = pd.source_for(self.kind, self.win.inv, loopback=self.kind != pd.CAMERA,
+                                 preview=self.kind == pd.CAMERA, on_change=lambda s: self.win.refresh(),
+                                 target=target)
+        if self.src is None:
+            return
+        if self.kind == pd.MIC_HQ:
+            entry = self.win.inv[self.kind]
+            self.sub.set_label("%s, through PipeWire (%s)" % (entry["name"], self.src.target)
+                               if self.src.route == "pipewire" else
+                               "%s, directly from the ALSA PCM %s (PipeWire has no node for it)"
+                               % (entry["name"], entry["alsa"]))
+        if self.src.state != "off" or not self.src.start():
+            self.win.refresh()
+            return
+        if self.preview is not None and self.src.paintable is not None:
+            self.preview.set_paintable(self.src.paintable)
+            self._show()
+        if self.loop is not None:
+            self.loop.set_sensitive(True)
+            self.vol.set_sensitive(True)
+            self._loopback()
 
     def _show(self):
         self.preview.set_visible(self.show.get_active() and self.src is not None and self.src.paintable is not None
@@ -181,7 +206,9 @@ class Row:
         s = self.src
         for c in ("pd-live", "pd-blocked", "pd-error"):
             self.status.remove_css_class(c)
-        if s is None or s.state == "off":
+        if self.looking:
+            self.status.set_label("looking for the microphone in PipeWire...")
+        elif s is None or s.state == "off":
             self.status.set_label("off")
         elif s.state == "live":
             self.status.set_label("on: %s" % ("live preview, nothing is saved" if self.kind == pd.CAMERA else "listening, nothing is recorded"))
