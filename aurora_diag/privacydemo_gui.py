@@ -133,6 +133,12 @@ class Row:
                                      preview=self.kind == pd.CAMERA, on_change=lambda s: self.win.refresh())
             if self.src is None:
                 return
+            if self.kind == pd.MIC_HQ:
+                entry = self.win.inv[self.kind]
+                self.sub.set_label("%s, through PipeWire (%s)" % (entry["name"], self.src.target)
+                                   if self.src.route == "pipewire" else
+                                   "%s, directly from the ALSA PCM %s (PipeWire has no node for it)"
+                                   % (entry["name"], entry["alsa"]))
             if self.src.state != "off" or not self.src.start():
                 self.win.refresh()
                 return

@@ -205,6 +205,12 @@ def inventory(root="/", query=querycap):
             inv[kind] = dict(m.as_dict(), available=True)
         elif kind == MIC_HQ:
             inv[kind] = {"available": False, "why": "no built-in microphone PCM (hpai): this Mac has no built-in microphone or the AOP audio driver is not bound"}
+        elif MIC_HQ in mics:
+            # The main microphone is there but the kernel has no low-power
+            # PCM next to it: a gap in this kernel, not a fault in the Mac.
+            inv[kind] = {"available": False, "known_gap": True,
+                         "why": "known gap, not a failure: this kernel does not expose the low-power microphone "
+                                "(no lpai PCM) on this Mac yet"}
         else:
             inv[kind] = {"available": False, "why": "no low-power microphone PCM (lpai) on this Mac/kernel"}
     return inv
@@ -358,26 +364,71 @@ def gst():
     return _GST
 
 
-def hq_target():
-    """The PipeWire node to record the main microphone from: the processed
-    sgv2 mic source when there is one, else the default source."""
+def pw_nodes():
+    """The PipeWire graph as pw-dump objects, or None when PipeWire cannot be
+    reached (no session, no pw-dump)."""
     try:
         out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3).stdout
-        nodes = json.loads(out or "[]")
+        return json.loads(out or "[]")
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    return pick_hq_target(nodes)
 
 
-def pick_hq_target(nodes):
+HQ_WAIT_S = 4.0
+
+
+def hq_target(mic=None, wait=HQ_WAIT_S, nodes=pw_nodes, sleep=time.sleep, clock=time.monotonic):
+    """The PipeWire node to record the main microphone from: the processed
+    sgv2 mic source when there is one, else the node PipeWire made for the
+    built-in microphone PCM (mic, a Mic or inventory entry). A session that
+    has only just started may not have published the node yet, so look again
+    for up to `wait` seconds. None when there is none."""
+    deadline = clock() + wait
+    while True:
+        graph = nodes()
+        target = pick_hq_target(graph or [], mic)
+        if target is not None or clock() >= deadline:
+            return target
+        sleep(0.5)
+
+
+def _mic_card_dev(mic):
+    if mic is None:
+        return None
+    if isinstance(mic, dict):
+        card, dev = mic.get("card"), mic.get("device")
+    else:
+        card, dev = mic.card, mic.device
+    return None if card is None or dev is None else (int(card), int(dev))
+
+
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def pick_hq_target(nodes, mic=None):
     sources = []
     for n in nodes:
         props = ((n.get("info") or {}).get("props") or {})
         if props.get("media.class") == "Audio/Source":
             sources.append(props)
     for p in sources:
-        if str(p.get("node.name", "")).startswith("sgv2.mic."):
-            return p["node.name"]
+        name = str(p.get("node.name", ""))
+        if name.startswith("sgv2.mic.") and not name.startswith("sgv2.mic.raw."):
+            return name
+    # PipeWire's own node for the PCM. Its props carry the card and device
+    # numbers (alsa.card, alsa.device); alsa.id is the CARD id, and the PCM
+    # id (hpai) is not always there, so match the PCM we found in
+    # /proc/asound by number first, then by PCM id or name.
+    want = _mic_card_dev(mic)
+    if want is not None:
+        for p in sources:
+            card = _int(p.get("alsa.card", p.get("api.alsa.pcm.card")))
+            if (card, _int(p.get("alsa.device"))) == want and p.get("api.alsa.pcm.stream", "capture") == "capture":
+                return p["node.name"]
     for p in sources:
         if p.get("api.alsa.pcm.id") in HQ_PCM_IDS or p.get("alsa.id") in HQ_PCM_IDS:
             return p["node.name"]
@@ -392,7 +443,9 @@ def pipeline_text(kind, dev, loopback, preview, target=None, has=lambda e: True)
         if preview:
             return src + " ! videoconvert ! gtk4paintablesink name=sink"
         return src + " ! fakesink name=sink signal-handoffs=true sync=false"
-    if kind == MIC_LP:
+    if kind == MIC_LP or (kind == MIC_HQ and dev):
+        # The low-power mic is never in PipeWire; the main one only goes
+        # direct when PipeWire has no node for it.
         src = "alsasrc name=src device=%s" % dev
     elif has("pipewiresrc"):
         src = "pipewiresrc name=src" + (" target-object=%s" % target if target else "")
@@ -449,6 +502,7 @@ class Source:
         self.peak_db, self.buffers, self.max_peak_db = None, 0, None
         self.started = None
         self.paintable = None
+        self.route = "alsa" if kind == MIC_LP else "pipewire" if kind == MIC_HQ else "v4l2"
 
     def start(self):
         # Without access to the device nodes (not the user on the seat),
@@ -500,8 +554,9 @@ class Source:
         st = pcm_state(self.pcm_status)[0] if self.pcm_status else None
         self._teardown()
         if self.kind == MIC_HQ and st != "RUNNING":
+            how = "PipeWire could not open it" if self.route == "pipewire" else "the ALSA PCM did not start"
             self._set("blocked", "blocked: the microphone never started (the privacy gate refused it, "
-                                 "or PipeWire could not open it)")
+                                 "or %s)" % how)
         else:
             self._set("error", "no data arrived in %d s" % (self.STALL_MS // 1000))
         return False
@@ -567,6 +622,7 @@ class Source:
 
     def as_dict(self):
         return {"kind": self.kind, "state": self.state, "detail": self.detail, "buffers": self.buffers,
+                "route": self.route,
                 "peak_db": None if self.peak_db is None else round(self.peak_db, 1),
                 "max_peak_db": None if self.max_peak_db is None else round(self.max_peak_db, 1)}
 
@@ -583,13 +639,19 @@ def source_for(kind, inv, loopback=False, preview=False, on_change=None, root="/
     if kind == MIC_LP:
         nodes = ("/dev/snd/controlC%d" % entry["card"], "/dev/snd/pcmC%dD%dc" % (entry["card"], entry["device"]))
         return Source(kind, entry["alsa"], loopback=loopback, on_change=on_change, pcm_status=status, nodes=nodes)
-    target = hq_target()
+    target = hq_target(entry)
     if target is None:
-        # Never fall back on the default source: it may be a headset or USB mic.
-        s = Source(kind, None, on_change=on_change)
-        s.state, s.detail = "error", "PipeWire has no source for the built-in microphone (no sgv2 mic, no hpai node)"
+        # PipeWire has no node for it (no session, or the device is not
+        # published): open the built-in microphone PCM directly, by its ALSA
+        # card id. Never fall back on the default source: it may be a
+        # headset or a USB microphone.
+        nodes = ("/dev/snd/controlC%d" % entry["card"], "/dev/snd/pcmC%dD%dc" % (entry["card"], entry["device"]))
+        s = Source(kind, entry["alsa"], loopback=loopback, on_change=on_change, pcm_status=status, nodes=nodes)
+        s.route = "alsa"
         return s
-    return Source(kind, None, loopback=loopback, target=target, on_change=on_change, pcm_status=status)
+    s = Source(kind, None, loopback=loopback, target=target, on_change=on_change, pcm_status=status)
+    s.route = "pipewire"
+    return s
 
 
 # -- running as the desktop user ---------------------------------------------------
