@@ -375,8 +375,15 @@ def pick_hq_target(nodes):
         props = ((n.get("info") or {}).get("props") or {})
         if props.get("media.class") == "Audio/Source":
             sources.append(props)
+    # The processed array: sgv2.mic.hqai.<chassis> (the built-in microphone
+    # standard), or sgv2.mic.<chassis> before it; never the LPMic source.
     for p in sources:
-        if str(p.get("node.name", "")).startswith("sgv2.mic."):
+        if str(p.get("node.name", "")).startswith("sgv2.mic.hqai."):
+            return p["node.name"]
+    for p in sources:
+        n = str(p.get("node.name", ""))
+        if n.startswith("sgv2.mic.") and not n.startswith(("sgv2.mic.lpmic.", "sgv2.mic.raw.")) \
+                and p.get("api.alsa.pcm.id") not in LP_PCM_IDS:
             return p["node.name"]
     for p in sources:
         if p.get("api.alsa.pcm.id") in HQ_PCM_IDS or p.get("alsa.id") in HQ_PCM_IDS:

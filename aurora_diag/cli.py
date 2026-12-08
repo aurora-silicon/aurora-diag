@@ -603,6 +603,11 @@ def cmd_demo(args, m):
     return 0 if rc == 0 else 1
 
 
+def cmd_mic_standard(args, m):
+    from . import micstandard
+    return micstandard.main(args)
+
+
 def cmd_privacy_demo(args, m):
     from . import privacydemo
     return privacydemo.main(args)
@@ -948,6 +953,8 @@ def parser():
     x = sub.add_parser("irq-watch", help="bounded read-only error-handler IRQ rates; no defect verdict")
     x.add_argument("--interval", type=float, default=1.0, help="seconds between reads (0.1..5, default 1)")
     x.add_argument("--samples", type=int, default=3, help="intervals after baseline (1..60, total at most 30s)")
+    x = sub.add_parser("mic-standard", help="does this Mac follow the built-in microphone standard (ALSA names/order, the two PipeWire sources); read only")
+    x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
     x = sub.add_parser("dj-check", help="speaker fix, speaker info, Touch ID and radio checks with a PASS/FAIL table and a redacted report (root)")
     x.add_argument("--no-listen", action="store_true", help="skip the optional listening step (no prompt, no sound)")
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
@@ -958,7 +965,7 @@ def parser():
 COMMANDS = {
     "machine": cmd_machine, "sensors": cmd_sensors, "list": cmd_sensors, "log": cmd_log,
     "report": cmd_report, "status": cmd_status, "gpu": cmd_gpu, "ane": cmd_ane, "compare": cmd_compare, "check": cmd_check, "snapshot": cmd_snapshot,
-    "diff": cmd_diff, "screenshot": cmd_screenshot, "show": cmd_show, "coverage": cmd_coverage, "demo": cmd_demo, "privacy-demo": cmd_privacy_demo, "clocks": cmd_clocks, "subsys": cmd_subsys, "services": cmd_services, "summary": cmd_summary, "get": cmd_get,
+    "diff": cmd_diff, "screenshot": cmd_screenshot, "show": cmd_show, "coverage": cmd_coverage, "demo": cmd_demo, "privacy-demo": cmd_privacy_demo, "mic-standard": cmd_mic_standard, "clocks": cmd_clocks, "subsys": cmd_subsys, "services": cmd_services, "summary": cmd_summary, "get": cmd_get,
     "set": cmd_set, "watch": cmd_watch, "fan": cmd_fan, "fan-guard": cmd_fan_guard,
     "haptic": cmd_haptic, "display": cmd_display, "kbd": cmd_kbd, "audio": cmd_audio,
     "journal": cmd_journal, "restore": cmd_restore, "tui": cmd_tui, "log-path": cmd_log_path,
@@ -968,7 +975,7 @@ COMMANDS = {
 }
 
 
-DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
+DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
 GLOBAL_FLAGS = ("--json", "--allow-unknown", "--dry-run")
 
 
