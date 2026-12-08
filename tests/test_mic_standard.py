@@ -2,6 +2,7 @@
 """mic-standard against fake /proc/asound, device trees and PipeWire dumps
 shaped like real Macs before and after the built-in microphone standard."""
 
+import json
 import os
 import sys
 import subprocess
@@ -152,6 +153,28 @@ class MicStandard(unittest.TestCase):
 
         self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=s16_only), ms.CAPTURED)
         self.assertEqual(seen, ["S32_LE", "S16_LE"])
+
+    def test_pw_sources_reads_a_real_dump(self):
+        # shapes as pw-dump prints them: node props in info, metadata props at the top level
+        dump = [
+            {"id": 36, "type": "PipeWire:Interface:Node",
+             "info": {"props": {"node.name": "sgv2.mic.j700", "media.class": "Audio/Source"}}},
+            {"id": 58, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+             "metadata": [{"subject": 0, "key": "default.configured.audio.source", "type": "Spa:String:JSON",
+                           "value": {"name": "alsa_input.old"}},
+                          {"subject": 0, "key": "default.audio.source", "type": "Spa:String:JSON",
+                           "value": {"name": "sgv2.mic.j700"}}]},
+            {"id": 37, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "settings"},
+             "metadata": [{"subject": 0, "key": "default.audio.source", "value": {"name": "wrong"}}]},
+        ]
+        real = ms.subprocess.run
+        ms.subprocess.run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, json.dumps(dump), "")
+        try:
+            nodes, default = ms.pw_sources()
+        finally:
+            ms.subprocess.run = real
+        self.assertEqual([n["node.name"] for n in nodes], ["sgv2.mic.j700"])
+        self.assertEqual(default, "sgv2.mic.j700")
 
     def test_a_mac_without_microphones_is_not_applicable(self):
         with tempfile.TemporaryDirectory() as t:
