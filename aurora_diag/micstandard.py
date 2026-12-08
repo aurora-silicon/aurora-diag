@@ -22,6 +22,7 @@ capture (the orange indicator shows), with the panel off the kernel must
 refuse it (EPERM). Exit 0 when every row passes, 1 when one fails, 2 when
 the Mac has no built-in microphones (Mac mini, Mac Studio)."""
 
+import errno
 import fcntl
 import json
 import os
@@ -137,7 +138,9 @@ def pw_sources(user=None):
         props = info.get("props") or {}
         if (o.get("type") or "").endswith(":Node"):
             sources.append(props)
-        if (o.get("type") or "").endswith(":Metadata") and props.get("metadata.name") == "default":
+        # pw-dump puts a metadata object's props at the top level, not in info
+        meta = o.get("props") or props
+        if (o.get("type") or "").endswith(":Metadata") and meta.get("metadata.name") == "default":
             for e in o.get("metadata") or []:
                 if e.get("key") in ("default.audio.source", "default.configured.audio.source"):
                     v = e.get("value")
@@ -239,33 +242,63 @@ CAPTURED = "captured"
 REFUSED = "refused"
 
 
-def _lpai_capture(card_id, comp, run=subprocess.run):
+def _alsa_capture(name, fmt, channels, rate):
+    """Capture one second from an ALSA PCM through libasound: 0 when all of
+    it was read, else the negative errno of the step that failed (open,
+    hw params or read). The errno matters: the kernel refuses the lpai PCM
+    with EPERM at hw params, which arecord prints without naming it."""
+    import ctypes
+    import ctypes.util
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("asound") or "libasound.so.2")
+    except OSError:
+        return None
+    pcm = ctypes.c_void_p()
+    rc = lib.snd_pcm_open(ctypes.byref(pcm), name.encode(), 1, 0)   # SND_PCM_STREAM_CAPTURE
+    if rc < 0:
+        return rc
+    try:
+        rc = lib.snd_pcm_set_params(pcm, fmt, 3, channels, rate, 0, 500000)   # RW_INTERLEAVED, 0.5 s
+        if rc < 0:
+            return rc
+        buf = ctypes.create_string_buffer(rate * channels * 4)
+        lib.snd_pcm_readi.restype = ctypes.c_long
+        got = 0
+        while got < rate:
+            n = lib.snd_pcm_readi(pcm, buf, ctypes.c_ulong(rate - got))
+            if n < 0:
+                return n
+            got += n
+        return 0
+    finally:
+        lib.snd_pcm_close(pcm)
+
+
+SND_PCM_FORMAT_S16_LE = 2
+SND_PCM_FORMAT_S32_LE = 10
+
+
+def _lpai_capture(card_id, comp, capture=_alsa_capture):
     """CAPTURED when a one-second capture on the card's lpai PCM ran to the
-    end, REFUSED when the open was refused with EPERM, otherwise a short
-    reason (no arecord, busy, a layout arecord could not set): only the
+    end, REFUSED when the kernel refused it with EPERM, otherwise a short
+    reason (no libasound, busy, a layout the PCM does not offer): only the
     first two answer the question the gate row asks."""
     m = re.search(r"(?:^| )lpmic:(\d+)ch@(\d+)(?: |$)", comp or "")
     if m is None:
         return "no lpmic:<n>ch@<rate> component to open the PCM with"
-    reason = None
-    for fmt in ("S32_LE", "S16_LE"):
-        try:
-            r = run(["arecord", "-q", "-D", "hw:CARD=%s,DEV=1" % card_id, "-d", "1", "-f", fmt,
-                     "-c", m.group(1), "-r", m.group(2), "-t", "raw", "/dev/null"],
-                    capture_output=True, text=True, timeout=10)
-        except FileNotFoundError:
-            return "arecord not installed"
-        except (OSError, subprocess.SubprocessError) as e:
-            return "arecord did not run: %s" % e
-        err = (r.stderr or "").strip()
-        if r.returncode == 0:
+    name = "hw:CARD=%s,DEV=1" % card_id
+    rc = None
+    for fmt in (SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S16_LE):
+        rc = capture(name, fmt, int(m.group(1)), int(m.group(2)))
+        if rc is None:
+            return "libasound not found"
+        if rc == 0:
             return CAPTURED
-        if "not permitted" in err.lower():
+        if rc == -errno.EPERM:
             return REFUSED
-        reason = "arecord exit %d: %s" % (r.returncode, err.splitlines()[-1] if err else "no message")
-        if "format" not in err.lower():
+        if rc != -errno.EINVAL:   # EINVAL = this sample format is not offered: try the next
             break
-    return reason
+    return "capture failed: %s" % os.strerror(-rc)
 
 
 def panel_gate(card_id, comp, drm="/sys/class/drm", capture=_lpai_capture):
