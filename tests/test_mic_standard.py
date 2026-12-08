@@ -4,6 +4,7 @@ shaped like real Macs before and after the built-in microphone standard."""
 
 import os
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -116,12 +117,41 @@ class MicStandard(unittest.TestCase):
 
     def test_the_gate_rows(self):
         with tempfile.TemporaryDirectory() as t:
-            self.assertEqual(self.run_check(Fake(t), gate=lambda c: (True, False))[0], 0)
-            self.assertEqual(self.run_check(Fake(t), gate=lambda c: (False, True))[0], 0)
-            st, rows = self.run_check(Fake(t), gate=lambda c: (False, False))
+            self.assertEqual(self.run_check(Fake(t), gate=lambda c, comp: (True, ms.CAPTURED))[0], 0)
+            self.assertEqual(self.run_check(Fake(t), gate=lambda c, comp: (False, ms.REFUSED))[0], 0)
+            st, rows = self.run_check(Fake(t), gate=lambda c, comp: (False, ms.CAPTURED))
             self.assertEqual(self.failed(rows), ["lpai refused with the panel off (EPERM)"])
-            st, rows = self.run_check(Fake(t), gate=lambda c: (True, True))
+            st, rows = self.run_check(Fake(t), gate=lambda c, comp: (True, ms.REFUSED))
             self.assertEqual(self.failed(rows), ["lpai captures with the panel on (orange)"])
+            for broken in ("arecord not installed", "arecord exit 1: Device or resource busy"):
+                for panel in (True, False):
+                    st, rows = self.run_check(Fake(t), gate=lambda c, comp: (panel, broken))
+                    self.assertEqual(st, 1)
+
+    def test_the_lpai_capture_outcomes(self):
+        comp = "hqai:3ch@48000 lpmic:3ch@16000"
+
+        def proc(rc, err):
+            return lambda argv, **kw: subprocess.CompletedProcess(argv, rc, "", err)
+
+        def missing(argv, **kw):
+            raise FileNotFoundError(argv[0])
+
+        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=proc(0, "")), ms.CAPTURED)
+        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=proc(1, "arecord: main:850: audio open error: Operation not permitted")), ms.REFUSED)
+        busy = ms._lpai_capture("AppleJ615Mic", comp, run=proc(1, "audio open error: Device or resource busy"))
+        self.assertNotIn(busy, (ms.CAPTURED, ms.REFUSED))
+        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=missing), "arecord not installed")
+        self.assertNotIn(ms._lpai_capture("AppleJ615Mic", "hqai:3ch@48000", run=proc(0, "")), (ms.CAPTURED, ms.REFUSED))
+        seen = []
+
+        def s16_only(argv, **kw):
+            seen.append(argv[argv.index("-f") + 1])
+            ok = argv[argv.index("-f") + 1] == "S16_LE"
+            return subprocess.CompletedProcess(argv, 0 if ok else 1, "", "" if ok else "Sample format non available")
+
+        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=s16_only), ms.CAPTURED)
+        self.assertEqual(seen, ["S32_LE", "S16_LE"])
 
     def test_a_mac_without_microphones_is_not_applicable(self):
         with tempfile.TemporaryDirectory() as t:

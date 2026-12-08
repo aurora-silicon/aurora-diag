@@ -191,13 +191,13 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
 
     # -- the gate (opt-in: opens the lpai PCM for a moment)
     if gate is not None and 1 in pcms:
-        panel, refused = gate(card["id"])
+        panel, outcome = gate(card["id"], comp)
         if panel is None:
             row(False, "lpai gate", "no internal panel state to read")
         elif panel:
-            row(not refused, "lpai captures with the panel on (orange)", "refused" if refused else "captured")
+            row(outcome == CAPTURED, "lpai captures with the panel on (orange)", outcome)
         else:
-            row(refused, "lpai refused with the panel off (EPERM)", "refused" if refused else "captured")
+            row(outcome == REFUSED, "lpai refused with the panel off (EPERM)", outcome)
 
     # -- PipeWire
     nodes, default = pw(user)
@@ -235,10 +235,43 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
     return (0 if all(r[0] == PASS for r in rows) else 1), rows
 
 
-def panel_gate(card_id, proc="/proc/asound", drm="/sys/class/drm"):
-    """(panel on, lpai refused): the internal panel's state from DRM (an
-    eDP connector's dpms) and whether a one-second capture on the card's
-    lpai PCM was refused. (None, None) without an internal panel."""
+CAPTURED = "captured"
+REFUSED = "refused"
+
+
+def _lpai_capture(card_id, comp, run=subprocess.run):
+    """CAPTURED when a one-second capture on the card's lpai PCM ran to the
+    end, REFUSED when the open was refused with EPERM, otherwise a short
+    reason (no arecord, busy, a layout arecord could not set): only the
+    first two answer the question the gate row asks."""
+    m = re.search(r"(?:^| )lpmic:(\d+)ch@(\d+)(?: |$)", comp or "")
+    if m is None:
+        return "no lpmic:<n>ch@<rate> component to open the PCM with"
+    reason = None
+    for fmt in ("S32_LE", "S16_LE"):
+        try:
+            r = run(["arecord", "-q", "-D", "hw:CARD=%s,DEV=1" % card_id, "-d", "1", "-f", fmt,
+                     "-c", m.group(1), "-r", m.group(2), "-t", "raw", "/dev/null"],
+                    capture_output=True, text=True, timeout=10)
+        except FileNotFoundError:
+            return "arecord not installed"
+        except (OSError, subprocess.SubprocessError) as e:
+            return "arecord did not run: %s" % e
+        err = (r.stderr or "").strip()
+        if r.returncode == 0:
+            return CAPTURED
+        if "not permitted" in err.lower():
+            return REFUSED
+        reason = "arecord exit %d: %s" % (r.returncode, err.splitlines()[-1] if err else "no message")
+        if "format" not in err.lower():
+            break
+    return reason
+
+
+def panel_gate(card_id, comp, drm="/sys/class/drm", capture=_lpai_capture):
+    """(panel on, capture outcome): the internal panel's state from DRM (an
+    eDP connector's dpms) and what a one-second capture on the card's lpai
+    PCM did. (None, None) without an internal panel."""
     panel = None
     try:
         for c in sorted(os.listdir(drm)):
@@ -251,12 +284,7 @@ def panel_gate(card_id, proc="/proc/asound", drm="/sys/class/drm"):
         pass
     if panel is None:
         return None, None
-    try:
-        r = subprocess.run(["arecord", "-q", "-D", "hw:CARD=%s,DEV=1" % card_id, "-d", "1", "-f", "S32_LE",
-                            "-t", "raw", "/dev/null"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return panel, None
-    return panel, r.returncode != 0 and "not permitted" in (r.stderr or "").lower()
+    return panel, capture(card_id, comp)
 
 
 def main(args):
