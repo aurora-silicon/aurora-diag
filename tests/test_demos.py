@@ -221,7 +221,10 @@ class TestRootPrograms(unittest.TestCase):
         real = os.path.realpath(f)
         os.chmod(self.kit, 0o755)
         self.assertEqual(demos.root_only(f, owners=me), real)
-        self.assertIsNone(demos.root_only(f))                 # owned by this user, not root
+        if os.getuid():
+            self.assertIsNone(demos.root_only(f))             # owned by this user, not root
+        else:
+            self.assertEqual(demos.root_only(f), real)        # rpmbuild %check runs as root
         os.chmod(self.kit, 0o1777)                            # sticky, like /var/tmp
         self.assertEqual(demos.root_only(f, owners=me), real)
         os.chmod(self.kit, 0o777)                             # anyone can rename the entry
