@@ -137,7 +137,9 @@ def pw_sources(user=None):
         props = info.get("props") or {}
         if (o.get("type") or "").endswith(":Node"):
             sources.append(props)
-        if (o.get("type") or "").endswith(":Metadata") and props.get("metadata.name") == "default":
+        # pw-dump puts a metadata object's props at the top level, not in info
+        meta = o.get("props") or props
+        if (o.get("type") or "").endswith(":Metadata") and meta.get("metadata.name") == "default":
             for e in o.get("metadata") or []:
                 if e.get("key") in ("default.audio.source", "default.configured.audio.source"):
                     v = e.get("value")
