@@ -149,6 +149,7 @@ class OneLiner(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.t = self.tmp.name
         bindir, self.log = os.path.join(t, "bin"), os.path.join(t, "log")
+        self.bin = Path(bindir)
         os.makedirs(bindir)
         tgz = os.path.join(t, "release.tar.gz")
         with tarfile.open(tgz, "w:gz") as tf:
@@ -161,6 +162,7 @@ class OneLiner(unittest.TestCase):
             "id": 'echo 1000',
             "sudo": 'echo sudo >> "$LOG"; FAKE_ROOT=1 exec "$@"',
             "curl": 'echo "curl root=${FAKE_ROOT:-0} $2" >> "$LOG"; cp "$TGZ" "$4"',
+            "wget": 'echo "wget root=${FAKE_ROOT:-0} $3" >> "$LOG"; cp "$TGZ" "$2"',
             "sha256sum": 'echo "sha256sum root=${FAKE_ROOT:-0}" >> "$LOG"; exec %s "$@"' % sha256sum,
             "tar": 'echo "tar root=${FAKE_ROOT:-0}" >> "$LOG"; exec %s "$@"' % tar,
             "python3": 'echo "python root=${FAKE_ROOT:-0} $*" >> "$LOG"; test -f "$2"',
@@ -169,8 +171,10 @@ class OneLiner(unittest.TestCase):
             with open(os.path.join(bindir, name), "w") as f:
                 f.write("#!%s\n%s\n" % (self.sh, body))
             os.chmod(os.path.join(bindir, name), 0o755)
+        for name in ("sh", "cat", "cp", "gzip", "mktemp", "rm"):
+            self.bin.joinpath(name).symlink_to(shutil.which(name))
         open(self.log, "w").close()
-        self.env = {"PATH": bindir + ":/usr/bin:/bin", "LOG": self.log, "TGZ": tgz, "TMPDIR": t}
+        self.env = {"PATH": bindir, "LOG": self.log, "TGZ": tgz, "TMPDIR": t}
         self.launcher = Path(HERE).parent.joinpath("dj-check.sh").read_text()
         self.digest = hashlib.sha256(Path(tgz).read_bytes()).hexdigest()
 
@@ -210,6 +214,14 @@ class OneLiner(unittest.TestCase):
         self.assertTrue(lines[0].startswith("curl root=0 "), lines)
         self.assertEqual(lines[1:], ["sha256sum root=0"])
         self.assertEqual(sorted(os.listdir(self.t)), ["bin", "log", "release.tar.gz"])
+
+    def test_wget_uses_the_same_verification_path(self):
+        self.bin.joinpath("curl").unlink()
+        result = self.run_script("--no-listen", digest=self.digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.ran()
+        self.assertRegex(lines[0], r"^wget root=0 https://codeload\.github\.com/aurora-silicon/aurora-diag/tar\.gz/[0-9a-f]{40}$")
+        self.assertEqual(lines[1:5], ["sha256sum root=0", "sudo", "sha256sum root=1", "tar root=1"])
 
 
 class SpeakerOwnerVerdict(unittest.TestCase):

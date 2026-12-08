@@ -1,0 +1,84 @@
+name: Refresh dj-check snapshot
+on:
+  push:
+    branches: [main]
+    paths:
+      - aurora_diag/**
+      - bin/aurora-diag
+      - dj-check.sh
+      - tools/refresh-dj-check.py
+      - .github/workflows/dj-check-snapshot.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dj-check-snapshot
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: prepare
+        run: |
+          git checkout --detach origin/main
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            python3 tools/refresh-dj-check.py --refresh
+          else
+            python3 tools/refresh-dj-check.py
+          fi
+          python3 tools/refresh-dj-check.py --check
+          git diff --check
+          if git diff --quiet; then
+            exit 0
+          fi
+          git diff -- README.md dj-check.sh > "$RUNNER_TEMP/dj-check-snapshot.patch"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.prepare.outputs.changed == 'true'
+        with:
+          name: dj-check-snapshot
+          path: ${{ runner.temp }}/dj-check-snapshot.patch
+      - id: app
+        if: steps.prepare.outputs.changed == 'true' && vars.TRACKER_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.TRACKER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRACKER_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - if: steps.prepare.outputs.changed == 'true' && steps.app.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          if [[ $(gh pr list --limit 100 --json headRefName --jq 'any(.[]; .headRefName | startswith("fix/dj-check-snapshot-"))') == true ]]; then
+            exit 0
+          fi
+          topic="fix/dj-check-snapshot-$(git rev-parse --short=12 HEAD)"
+          git switch -c "$topic"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --signoff -m 'dj-check: refresh the verified diagnostic snapshot' -- README.md dj-check.sh
+          existing=$(git ls-remote --heads origin "refs/heads/$topic")
+          if [[ -n $existing ]]; then
+            git fetch --no-tags origin "refs/heads/$topic"
+            git diff --exit-code FETCH_HEAD HEAD
+          else
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$topic"
+          fi
+          cat > "$RUNNER_TEMP/dj-check-snapshot-pr.md" <<'BODY'
+          Refresh the verified dj-check launcher and payload digests from the reviewed default branch.
+
+          Tested: The updater verified default-branch ancestry, the launcher checksum, and `git diff --check`.
+
+          Risk: two-way · this updates the standalone tester launcher snapshot. Revert the pin bump to restore the previous snapshot.
+          BODY
+          gh pr create --base main --head "$topic" --title 'dj-check: refresh the verified diagnostic snapshot' \
+            --body-file "$RUNNER_TEMP/dj-check-snapshot-pr.md"
+      - if: steps.prepare.outputs.changed == 'true' && vars.TRACKER_APP_CLIENT_ID == ''
+        run: echo 'The snapshot patch is attached. Configure the repository source-tracking App to open refresh PRs.' >> "$GITHUB_STEP_SUMMARY"

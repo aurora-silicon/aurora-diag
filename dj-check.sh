@@ -3,9 +3,10 @@
 # See README.md for the verified launcher command. The report lands in
 # the invoking user's home directory.
 set -eu
-# Update the commit and archive digest together when promoting a snapshot.
+# The snapshot workflow keeps the commit and archive digest in sync.
 REF=40d2a3fda4ff76cba5532fe8db678b15dfb6d344
 SHA256=b6e71469f7ba1b229844497db5700ba91dbee594f7bed67c9c380c81c39ce7b3
+HELP=https://github.com/aurora-silicon/aurora-diag#tester-check-dj-check
 if command -v python3 >/dev/null 2>&1; then PY=python3
 elif command -v nix-shell >/dev/null 2>&1; then
   # NixOS without a python3 in the system profile
@@ -24,6 +25,7 @@ if command -v curl >/dev/null 2>&1; then curl -fsSL "$URL" -o "$ARCHIVE"
 else wget -qO "$ARCHIVE" "$URL"; fi
 if ! printf '%s  %s\n' "$SHA256" "$ARCHIVE" | sha256sum --check --status; then
     echo 'dj-check: downloaded archive failed SHA-256 verification' >&2
+    printf 'Get the current command from %s\n' "$HELP" >&2
     exit 1
 fi
 
