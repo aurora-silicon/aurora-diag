@@ -67,6 +67,7 @@ class Row:
         self.win, self.kind, self.Gtk = win, kind, Gtk
         self.src = None
         self.looking = False
+        self.lookup_error = None
         entry = win.inv[kind]
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.box.add_css_class("pd-card")
@@ -135,11 +136,16 @@ class Row:
                 # Asking PipeWire can take seconds (it waits for a session
                 # that is still starting): keep the window responsive.
                 self.looking = True
+                self.lookup_error = None
                 entry = self.win.inv[self.kind]
 
                 def look():
-                    target = pd.hq_target(entry)
-                    self.win.GLib.idle_add(self._found, target)
+                    try:
+                        target = pd.hq_target(entry)
+                    except Exception as exc:
+                        self.win.GLib.idle_add(self._found, None, str(exc))
+                    else:
+                        self.win.GLib.idle_add(self._found, target)
                 threading.Thread(target=look, daemon=True).start()
                 self.win.refresh()
                 return
@@ -148,10 +154,14 @@ class Row:
             self.stop()
         self.win.refresh()
 
-    def _found(self, target):
+    def _found(self, target, error=None):
         self.looking = False
         if self.switch.get_active():  # still wanted
-            self._begin(target)
+            if error is None:
+                self._begin(target)
+            else:
+                self.lookup_error = error
+                self.switch.set_active(False)
         self.win.refresh()
         return False
 
@@ -208,6 +218,9 @@ class Row:
             self.status.remove_css_class(c)
         if self.looking:
             self.status.set_label("looking for the microphone in PipeWire...")
+        elif self.lookup_error is not None:
+            self.status.set_label(f"Microphone lookup failed ({self.lookup_error}). Switch it on to retry.")
+            self.status.add_css_class("pd-error")
         elif s is None or s.state == "off":
             self.status.set_label("off")
         elif s.state == "live":

@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from aurora_diag import privacydemo as pd  # noqa: E402
+from aurora_diag import privacydemo_gui as gui  # noqa: E402
 
 # /proc/asound/pcm as the M4 Pro (J616s) reports it, 7.3 EDGE
 J616S_PCM = """00-00: hpai : High-Quality Microphone : capture 1
@@ -70,6 +71,34 @@ class Tree(unittest.TestCase):
             caps["/dev/" + node] = c
         self.caps = caps
         return lambda dev: self.caps.get(dev)
+
+
+class TestGuiMicLookup(unittest.TestCase):
+    def test_worker_failure_completes_and_same_switch_can_retry(self):
+        row = gui.Row.__new__(gui.Row)
+        row.kind, row.src, row.looking = pd.MIC_HQ, None, False
+        row.lookup_error = None
+        row.switch = mock.Mock()
+        row.switch.get_active.return_value = True
+        row.win = mock.Mock()
+        row.win.inv = {pd.MIC_HQ: {}}
+        row._begin = mock.Mock()
+
+        with mock.patch.object(gui.threading, "Thread") as thread, \
+             mock.patch.object(pd, "hq_target", side_effect=[KeyError("node.name"), "recovered-source"]):
+            for request in range(2):
+                row._toggle()
+                self.assertTrue(row.looking)
+                thread.call_args.kwargs["target"]()
+                callback, *arguments = row.win.GLib.idle_add.call_args.args
+                self.assertFalse(callback(*arguments))
+                self.assertFalse(row.looking)
+                if request == 0:
+                    row.switch.set_active.assert_called_once_with(False)
+                    row._begin.assert_not_called()
+                    self.assertIsNotNone(row.lookup_error)
+            row._begin.assert_called_once_with("recovered-source")
+            self.assertIsNone(row.lookup_error)
 
 
 class TestDiscovery(Tree):
