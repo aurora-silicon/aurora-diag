@@ -8,16 +8,19 @@ long name "<machine-kind> <chassis> Microphones", PCM 0 "hpai" named "HQAI
 (High Quality Array Interface)", PCM 1 "lpai" named "LPMic (Low-Power
 Microphone)", and the components hqai:<n>ch@<rate> / lpmic:<n>ch@<rate>.
 
-PipeWire (the desktop user's session): exactly two built-in microphone
-sources, sgv2.mic.hqai.<chassis> "<Mac> Microphone" and
-sgv2.mic.lpmic.<chassis> "<Mac> Low-Power Microphone" with a lower priority,
-no other source on the microphone card (no generic "Built-in Audio
-Multichannel"), and the LPMic never the default.
+PipeWire (the desktop user's session): exactly one built-in microphone
+source, the processed array sgv2.mic.<chassis> "<Mac model> Microphone" as
+macOS names it, the default input unless an external one is chosen; no
+other source on the microphone card (no generic "Built-in Audio
+Multichannel") and no node of any kind on the low-power microphone (lpai):
+it is a kernel ALSA device only, never a desktop input.
 
-Read only: nothing opens a PCM (the card information comes from the control
-device), so the check never asks for the capture indicator. Exit 0 when
-every row passes, 1 when one fails, 2 when the Mac has no built-in
-microphones (Mac mini, Mac Studio)."""
+Read only by default: nothing opens a PCM (the card information comes from
+the control device), so the check never asks for the capture indicator.
+--gate also opens the lpai PCM for a moment: with the panel on it must
+capture (the orange indicator shows), with the panel off the kernel must
+refuse it (EPERM). Exit 0 when every row passes, 1 when one fails, 2 when
+the Mac has no built-in microphones (Mac mini, Mac Studio)."""
 
 import fcntl
 import json
@@ -116,9 +119,9 @@ def dt_mic(dt="/proc/device-tree"):
 
 
 def pw_sources(user=None):
-    """(sources, default) of the desktop user's PipeWire: the Audio/Source
-    nodes' properties and the configured default source, or (None, None)
-    without a session."""
+    """(nodes, default) of the desktop user's PipeWire: every node's
+    properties and the configured default source, or (None, None) without a
+    session."""
     cmd = ["pw-dump"]
     if user is not None:
         cmd = ["runuser", "-u", user[0], "--", "env", "XDG_RUNTIME_DIR=/run/user/%d" % user[1]] + cmd
@@ -132,7 +135,7 @@ def pw_sources(user=None):
     for o in dump:
         info = o.get("info") or {}
         props = info.get("props") or {}
-        if props.get("media.class") == "Audio/Source":
+        if (o.get("type") or "").endswith(":Node"):
             sources.append(props)
         if (o.get("type") or "").endswith(":Metadata") and props.get("metadata.name") == "default":
             for e in o.get("metadata") or []:
@@ -144,7 +147,7 @@ def pw_sources(user=None):
     return sources, default
 
 
-def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sources, user=None):
+def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sources, user=None, gate=None):
     """(exit status, rows); a row is (PASS|FAIL, item, detail)."""
     rows = []
 
@@ -186,31 +189,74 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
         if 1 in pcms:
             row(re.search(r"(?:^| )lpmic:\d+ch@\d+(?: |$)", comp) is not None, "component lpmic:<n>ch@<rate>", comp)
 
+    # -- the gate (opt-in: opens the lpai PCM for a moment)
+    if gate is not None and 1 in pcms:
+        panel, refused = gate(card["id"])
+        if panel is None:
+            row(False, "lpai gate", "no internal panel state to read")
+        elif panel:
+            row(not refused, "lpai captures with the panel on (orange)", "refused" if refused else "captured")
+        else:
+            row(refused, "lpai refused with the panel off (EPERM)", "refused" if refused else "captured")
+
     # -- PipeWire
-    sources, default = pw(user)
-    if sources is None:
+    nodes, default = pw(user)
+    if nodes is None:
         row(False, "PipeWire session", "no PipeWire session to read (pass --user, or run in the desktop session)")
         return 1, rows
     k = ch.lower()
-    by = {s.get("node.name"): s for s in sources}
-    hq, lp = by.get("sgv2.mic.hqai.%s" % k), by.get("sgv2.mic.lpmic.%s" % k)
+    name = "sgv2.mic.%s" % k
     fam = family or "<Mac>"
+    sources = [n for n in nodes if n.get("media.class") == "Audio/Source"]
+    hq = next((s for s in sources if s.get("node.name") == name), None)
     row(hq is not None and hq.get("node.description") == "%s Microphone" % fam,
-        "source sgv2.mic.hqai.%s \"%s Microphone\"" % (k, fam), repr(hq.get("node.description")) if hq else "missing")
-    row(lp is not None and lp.get("node.description") == "%s Low-Power Microphone" % fam,
-        "source sgv2.mic.lpmic.%s \"%s Low-Power Microphone\"" % (k, fam),
-        repr(lp.get("node.description")) if lp else "missing")
-    if hq is not None and lp is not None:
-        hp, lpp = int(hq.get("priority.session") or 0), int(lp.get("priority.session") or 0)
-        row(lpp < hp, "LPMic priority below HQAI", "%d < %d" % (lpp, hp))
-    others = [s.get("node.name") for s in sources
-              if s.get("node.name") not in ("sgv2.mic.hqai.%s" % k, "sgv2.mic.lpmic.%s" % k)
-              and (s.get("alsa.id") == card["id"] or card["id"] in str(s.get("api.alsa.path", ""))
-                   or str(s.get("alsa.card_name", "")) == card["short"]
-                   or (str(s.get("node.name", "")).startswith("sgv2.mic.") and ".raw." not in str(s.get("node.name"))))]
+        "source %s \"%s Microphone\"" % (name, fam), repr(hq.get("node.description")) if hq else "missing")
+
+    def on_card(n):
+        path = str(n.get("api.alsa.path", ""))
+        return (n.get("alsa.id") == card["id"] or ("%s," % card["id"]) in path or ("CARD=%s," % card["id"]) in path
+                or str(n.get("alsa.card_name", "")) == card["short"])
+
+    others = [s.get("node.name") for s in sources if s.get("node.name") != name
+              and (on_card(s) or str(s.get("node.name", "")).startswith("sgv2.mic."))]
     row(not others, "no other source on the microphone card", ", ".join(others) or "none")
-    row(default != "sgv2.mic.lpmic.%s" % k, "LPMic is not the default source", "default %s" % default)
+
+    def lpai(n):
+        path = str(n.get("api.alsa.path", ""))
+        return (n.get("api.alsa.pcm.id") == LPMIC[0]
+                or (on_card(n) and (path.endswith(",1") or path.endswith("DEV=1") or str(n.get("alsa.device")) == "1")))
+
+    lp = [n.get("node.name") for n in nodes if lpai(n)]
+    row(not lp, "no PipeWire node on the low-power microphone", ", ".join(map(str, lp)) or "none")
+    external = default is not None and default != name and not any(
+        s.get("node.name") == default and on_card(s) for s in sources) and not str(default).startswith("sgv2.mic.")
+    row(default == name or external, "default input is %s" % name,
+        "default %s%s" % (default, " (an external input the user chose)" if external else ""))
     return (0 if all(r[0] == PASS for r in rows) else 1), rows
+
+
+def panel_gate(card_id, proc="/proc/asound", drm="/sys/class/drm"):
+    """(panel on, lpai refused): the internal panel's state from DRM (an
+    eDP connector's dpms) and whether a one-second capture on the card's
+    lpai PCM was refused. (None, None) without an internal panel."""
+    panel = None
+    try:
+        for c in sorted(os.listdir(drm)):
+            if "-eDP-" in c:
+                status = _str(_read(os.path.join(drm, c, "status")))
+                dpms = _str(_read(os.path.join(drm, c, "dpms")))
+                panel = status == "connected" and dpms == "On"
+                break
+    except OSError:
+        pass
+    if panel is None:
+        return None, None
+    try:
+        r = subprocess.run(["arecord", "-q", "-D", "hw:CARD=%s,DEV=1" % card_id, "-d", "1", "-f", "S32_LE",
+                            "-t", "raw", "/dev/null"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return panel, None
+    return panel, r.returncode != 0 and "not permitted" in (r.stderr or "").lower()
 
 
 def main(args):
@@ -224,7 +270,7 @@ def main(args):
         except KeyError:
             print("no such user: %s" % name, file=sys.stderr)
             return 1
-    status, rows = check(user=user)
+    status, rows = check(user=user, gate=panel_gate if getattr(args, "gate", False) else None)
     if getattr(args, "json", False):
         print(json.dumps({"result": {0: "pass", 1: "fail", 2: "n/a"}[status],
                           "rows": [{"state": s, "item": i, "detail": d} for s, i, d in rows]}, indent=1))

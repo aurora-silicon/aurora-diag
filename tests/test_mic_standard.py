@@ -42,19 +42,24 @@ def pw(sources, default=None):
 
 
 GOOD = [
-    {"node.name": "sgv2.mic.hqai.j615", "node.description": "MacBook Air Microphone", "media.class": "Audio/Source",
+    {"node.name": "sgv2.mic.j615", "node.description": "MacBook Air Microphone", "media.class": "Audio/Source",
      "priority.session": "2005"},
-    {"node.name": "sgv2.mic.lpmic.j615", "node.description": "MacBook Air Low-Power Microphone",
-     "media.class": "Audio/Source", "priority.session": "50", "api.alsa.pcm.id": "lpai"},
+    # the raw array, internal: allowed (not a user source, not the lpai)
+    {"node.name": "sgv2.mic.raw.j615", "media.class": "Audio/Source/Internal",
+     "api.alsa.path": "hw:CARD=AppleJ615Mic,DEV=0"},
+    {"node.name": "alsa_input.usb-headset", "node.description": "USB Headset", "media.class": "Audio/Source"},
 ]
+LPMIC_NODE = {"node.name": "alsa_input.platform-sound.lpai", "node.description": "LPMic (Low-Power Microphone)",
+              "media.class": "Audio/Source", "api.alsa.pcm.id": "lpai", "alsa.id": "AppleJ615Mic",
+              "api.alsa.path": "hw:AppleJ615Mic,1"}
 
 
 class MicStandard(unittest.TestCase):
-    def run_check(self, fake, sources=GOOD, default="sgv2.mic.hqai.j615", comp="hqai:3ch@48000 lpmic:3ch@16000"):
+    def run_check(self, fake, sources=GOOD, default="sgv2.mic.j615", comp="hqai:3ch@48000 lpmic:3ch@16000", gate=None):
         orig = ms.components
         ms.components = lambda n, dev="/dev/snd": comp
         try:
-            return ms.check(proc=fake.proc, dt=fake.dt, pw=pw(sources, default))
+            return ms.check(proc=fake.proc, dt=fake.dt, pw=pw(sources, default), gate=gate)
         finally:
             ms.components = orig
 
@@ -83,13 +88,40 @@ class MicStandard(unittest.TestCase):
             failed = self.failed(rows)
             self.assertEqual(st, 1)
             self.assertTrue(any(i.startswith("device 1") for i in failed))
-            self.assertTrue(any(i.startswith("source sgv2.mic.hqai.k114") for i in failed))
+            self.assertTrue(any(i.startswith("source sgv2.mic.k114") for i in failed))
             self.assertIn("no other source on the microphone card", failed)
 
-    def test_the_lpmic_as_default_fails(self):
+    def test_an_lpmic_node_in_pipewire_fails(self):
         with tempfile.TemporaryDirectory() as t:
-            st, rows = self.run_check(Fake(t), default="sgv2.mic.lpmic.j615")
-            self.assertEqual(self.failed(rows), ["LPMic is not the default source"])
+            st, rows = self.run_check(Fake(t), sources=GOOD + [LPMIC_NODE])
+            self.assertIn("no PipeWire node on the low-power microphone", self.failed(rows))
+            # an internal one counts as well: no node of any kind
+            st, rows = self.run_check(Fake(t), sources=GOOD + [dict(LPMIC_NODE, **{"media.class": "Audio/Source/Internal"})])
+            self.assertEqual(self.failed(rows), ["no PipeWire node on the low-power microphone"])
+
+    def test_a_second_sgv2_source_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            extra = {"node.name": "sgv2.mic.lpmic.j615", "node.description": "MacBook Air Low-Power Microphone",
+                     "media.class": "Audio/Source", "api.alsa.pcm.id": "lpai"}
+            st, rows = self.run_check(Fake(t), sources=GOOD + [extra])
+            failed = self.failed(rows)
+            self.assertIn("no other source on the microphone card", failed)
+            self.assertIn("no PipeWire node on the low-power microphone", failed)
+
+    def test_the_default_is_the_built_in_or_an_external_choice(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(self.run_check(Fake(t), default="alsa_input.usb-headset")[0], 0)
+            st, rows = self.run_check(Fake(t), default="sgv2.mic.raw.j615")
+            self.assertEqual(self.failed(rows), ["default input is sgv2.mic.j615"])
+
+    def test_the_gate_rows(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(self.run_check(Fake(t), gate=lambda c: (True, False))[0], 0)
+            self.assertEqual(self.run_check(Fake(t), gate=lambda c: (False, True))[0], 0)
+            st, rows = self.run_check(Fake(t), gate=lambda c: (False, False))
+            self.assertEqual(self.failed(rows), ["lpai refused with the panel off (EPERM)"])
+            st, rows = self.run_check(Fake(t), gate=lambda c: (True, True))
+            self.assertEqual(self.failed(rows), ["lpai captures with the panel on (orange)"])
 
     def test_a_mac_without_microphones_is_not_applicable(self):
         with tempfile.TemporaryDirectory() as t:
