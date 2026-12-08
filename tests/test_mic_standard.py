@@ -130,29 +130,25 @@ class MicStandard(unittest.TestCase):
                     self.assertEqual(st, 1)
 
     def test_the_lpai_capture_outcomes(self):
-        comp = "hqai:3ch@48000 lpmic:3ch@16000"
-
-        def proc(rc, err):
-            return lambda argv, **kw: subprocess.CompletedProcess(argv, rc, "", err)
-
-        def missing(argv, **kw):
-            raise FileNotFoundError(argv[0])
-
-        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=proc(0, "")), ms.CAPTURED)
-        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=proc(1, "arecord: main:850: audio open error: Operation not permitted")), ms.REFUSED)
-        busy = ms._lpai_capture("AppleJ615Mic", comp, run=proc(1, "audio open error: Device or resource busy"))
-        self.assertNotIn(busy, (ms.CAPTURED, ms.REFUSED))
-        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=missing), "arecord not installed")
-        self.assertNotIn(ms._lpai_capture("AppleJ615Mic", "hqai:3ch@48000", run=proc(0, "")), (ms.CAPTURED, ms.REFUSED))
+        import errno
+        comp = "hqai:2ch@48000 lpmic:2ch@16000"
+        cap = lambda rc: (lambda name, fmt, ch, rate: rc)
+        self.assertEqual(ms._lpai_capture("AppleJ700Mic", comp, capture=cap(0)), ms.CAPTURED)
+        self.assertEqual(ms._lpai_capture("AppleJ700Mic", comp, capture=cap(-errno.EPERM)), ms.REFUSED)
+        for rc in (-errno.EBUSY, -errno.ENODEV, None):
+            self.assertNotIn(ms._lpai_capture("AppleJ700Mic", comp, capture=cap(rc)), (ms.CAPTURED, ms.REFUSED))
+        self.assertNotIn(ms._lpai_capture("AppleJ700Mic", "hqai:2ch@48000", capture=cap(0)), (ms.CAPTURED, ms.REFUSED))
         seen = []
 
-        def s16_only(argv, **kw):
-            seen.append(argv[argv.index("-f") + 1])
-            ok = argv[argv.index("-f") + 1] == "S16_LE"
-            return subprocess.CompletedProcess(argv, 0 if ok else 1, "", "" if ok else "Sample format non available")
+        def s16_only(name, fmt, ch, rate):
+            seen.append((name, fmt, ch, rate))
+            return 0 if fmt == ms.SND_PCM_FORMAT_S16_LE else -errno.EINVAL
 
-        self.assertEqual(ms._lpai_capture("AppleJ615Mic", comp, run=s16_only), ms.CAPTURED)
-        self.assertEqual(seen, ["S32_LE", "S16_LE"])
+        self.assertEqual(ms._lpai_capture("AppleJ700Mic", comp, capture=s16_only), ms.CAPTURED)
+        self.assertEqual(seen, [("hw:CARD=AppleJ700Mic,DEV=1", ms.SND_PCM_FORMAT_S32_LE, 2, 16000),
+                                ("hw:CARD=AppleJ700Mic,DEV=1", ms.SND_PCM_FORMAT_S16_LE, 2, 16000)])
+        self.assertEqual(ms._lpai_capture("AppleJ700Mic", comp, capture=cap(-errno.EINVAL)),
+                         "capture failed: %s" % os.strerror(errno.EINVAL))
 
     def test_pw_sources_reads_a_real_dump(self):
         # shapes as pw-dump prints them: node props in info, metadata props at the top level
