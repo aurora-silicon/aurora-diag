@@ -4,8 +4,10 @@
 Each demo says what you will see, whether this machine can run it (and why
 not), and how it starts and stops. Nothing starts by itself: a demo runs
 only when someone presses its key, clicks it, or runs `aurora-diag demo
-NAME`. Nothing here plays audio. The camera and the microphone are used
-only by the demos that say so, and only after an explicit start.
+NAME`. Nothing here plays audio, except the privacy demo's microphone
+playback, which is off and muted until turned on. The camera and the
+microphone are used only by the demos that say so, and only after an
+explicit start.
 
 Kinds:
     live    drawn here from sysfs, read only (motion, speaker protection)
@@ -657,6 +659,24 @@ def speaker_probe():
     return "absent", "speakerguardd is %s on this machine" % (svc or "not installed")
 
 
+def privacy_probe():
+    from . import privacydemo
+    inv = privacydemo.inventory()
+    have = [privacydemo.TITLES[k].lower() for k in privacydemo.KINDS if inv[k]["available"]]
+    if not have:
+        return "absent", "no built-in camera or microphone on this machine"
+    ok, why = session_ok()
+    if not ok:
+        return "absent", why
+    return "ok", ", ".join(have)
+
+
+def privacy_command():
+    here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "aurora-diag")
+    b = here if os.path.isfile(here) else find_bin(["aurora-diag"])
+    return [b, "privacy-demo"] if b else None
+
+
 def build():
     sample = lambda: next((p for h in homes() for p in [os.path.join(h, "aurora-try-dev/data/demo-30s.wav")] if os.path.isfile(p)), None)
     return [
@@ -692,6 +712,11 @@ def build():
         Demo("vkcube", "Spinning cube (Vulkan)", "launch", "GPU (Vulkan)",
              "a window with the spinning Vulkan cube until you stop it.",
              vkcube_probe, lambda: [find_bin(["vkcube"])] if find_bin(["vkcube"]) else None, as_user=True),
+        Demo("privacy", "Privacy indicator", "launch", "camera + microphones",
+             "a window with the camera, the main microphone and the low-power microphone on switches, in any "
+             "combination, and the indicator colours they should light (red, orange, green). Microphone playback "
+             "is off and muted until you turn it on. Uses the camera and the microphones; nothing is recorded.",
+             privacy_probe, privacy_command, uses=("camera", "microphone"), as_user=True),
         Demo("camera-blur", "Camera background blur", "launch", "ANE/CPU (aurora-try)",
              "a live camera preview with the background blurred; apps can pick the camera 'try'. Uses the camera.",
              try_probe(window=True, camera=True), try_cmd("blur"), try_cmd("camera-off"), uses=("camera",), as_user=True),
