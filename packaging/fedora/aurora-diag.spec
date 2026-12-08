@@ -1,6 +1,6 @@
 %global commit @COMMIT@
 Name: aurora-diag
-Version: 0.5.0
+Version: 0.6.0
 Release: 1%{?dist}
 Summary: Bring-up diagnostics for Apple silicon Macs (development only)
 License: MIT
@@ -16,6 +16,11 @@ Recommends: mesa-demos
 Recommends: iw
 Recommends: smartmontools
 Recommends: bluez
+Recommends: python3-gobject
+Recommends: gtk4
+Recommends: gstreamer1-plugins-good
+Recommends: gstreamer1-plugin-gtk4
+Recommends: pipewire-gstreamer
 
 %description
 Shows every sensor, clock, hardware block, service and GPU API (Vulkan,
@@ -45,6 +50,12 @@ make install DESTDIR=%{buildroot} PREFIX=%{_prefix}
 %{_datadir}/applications/org.aurorasilicon.Diag.desktop
 
 %changelog
+* Tue Dec 08 2026 Aurora Silicon <ryan@aurorasilicon.org> - 0.6.0-1
+- privacy-demo: camera, main and low-power microphone switches with level
+  meters and muted-by-default playback, the indicator colours they should
+  light, and what the kernel and GNOME Shell report; headless mode for
+  indicator tests. Also in Demos as "privacy".
+
 * Thu Nov 12 2026 Aurora Silicon <ryan@aurorasilicon.org> - 0.5.0-1
 - status: what works on one page (kernel, fleet tag, boot chain, firmware,
   each block reported vs working, GPU APIs, services).

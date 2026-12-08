@@ -603,6 +603,11 @@ def cmd_demo(args, m):
     return 0 if rc == 0 else 1
 
 
+def cmd_privacy_demo(args, m):
+    from . import privacydemo
+    return privacydemo.main(args)
+
+
 def cmd_panic_log(args, m):
     """The last panic iBoot kept for the next OS, and Linux's own crash
     dumps from kdump (read only; needs root)."""
@@ -909,6 +914,15 @@ def parser():
     x.add_argument("--seconds", type=float, default=0, help="live demos: stop after N seconds")
     x.add_argument("--stop", action="store_true", help="run the demo's off command (camera, mic denoise)")
     x.add_argument("--set", choices=["on", "off"], help="whitepoint: turn ambient white point adaptation on or off (user setting)")
+    x = sub.add_parser("privacy-demo", help="camera and microphones on/off to see the privacy indicator (window, or headless with --camera/--hq-mic/--lp-mic)")
+    x.add_argument("--camera", action="store_true", help="headless: run the camera (frames are dropped)")
+    x.add_argument("--hq-mic", action="store_true", help="headless: run the main microphone")
+    x.add_argument("--lp-mic", action="store_true", help="headless: run the low-power microphone")
+    x.add_argument("--seconds", type=float, help="headless: run for N seconds (default 10)")
+    x.add_argument("--loopback", action="store_true", help="headless: play the microphones to the default output (use headphones)")
+    x.add_argument("--list", action="store_true", help="what this Mac has (camera, main and low-power microphone)")
+    x.add_argument("--window", action="store_true", help="open the window with the given sources already on (and close it after --seconds)")
+    x.add_argument("--hide-picture", action="store_true", help="window: start with the camera picture hidden (the camera still runs)")
     x = sub.add_parser("screenshot", help="render dashboard tabs of a capture to SVG (and PNG with --png)")
     x.add_argument("snapshot", help="a capture from `tui --dump FILE`")
     x.add_argument("-o", "--output", default=".", help="directory (default .)")
@@ -944,7 +958,7 @@ def parser():
 COMMANDS = {
     "machine": cmd_machine, "sensors": cmd_sensors, "list": cmd_sensors, "log": cmd_log,
     "report": cmd_report, "status": cmd_status, "gpu": cmd_gpu, "ane": cmd_ane, "compare": cmd_compare, "check": cmd_check, "snapshot": cmd_snapshot,
-    "diff": cmd_diff, "screenshot": cmd_screenshot, "show": cmd_show, "coverage": cmd_coverage, "demo": cmd_demo, "clocks": cmd_clocks, "subsys": cmd_subsys, "services": cmd_services, "summary": cmd_summary, "get": cmd_get,
+    "diff": cmd_diff, "screenshot": cmd_screenshot, "show": cmd_show, "coverage": cmd_coverage, "demo": cmd_demo, "privacy-demo": cmd_privacy_demo, "clocks": cmd_clocks, "subsys": cmd_subsys, "services": cmd_services, "summary": cmd_summary, "get": cmd_get,
     "set": cmd_set, "watch": cmd_watch, "fan": cmd_fan, "fan-guard": cmd_fan_guard,
     "haptic": cmd_haptic, "display": cmd_display, "kbd": cmd_kbd, "audio": cmd_audio,
     "journal": cmd_journal, "restore": cmd_restore, "tui": cmd_tui, "log-path": cmd_log_path,
@@ -954,7 +968,7 @@ COMMANDS = {
 }
 
 
-DOCUMENT_COMMANDS = ("panic-log", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
+DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
 GLOBAL_FLAGS = ("--json", "--allow-unknown", "--dry-run")
 
 

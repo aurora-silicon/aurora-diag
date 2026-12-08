@@ -110,6 +110,29 @@ The first tile on the overview is **Demos**: one place to see and start every de
 Programs are found, not assumed: PATH, the desktop user's `~/.local/bin` and `~/aurora-try-dev`, and the bench kits under `/var/tmp` and `/root`. Apps run as the desktop user in their session.
 
 ![Demos](docs/screenshots/j616s-demos.png)
+
+### Privacy indicator demo
+
+    aurora-diag privacy-demo             # the window (also in Demos as "privacy")
+    aurora-diag privacy-demo --list      # what this Mac has: camera, main and low-power microphone
+
+A window with three switches: the **camera** (live picture), the **main microphone** (through PipeWire, the processed sgv2 microphone where there is one) and the **low-power microphone**, which desktops hide, so it is opened as a raw ALSA PCM found by its PCM id (`lpai`; the main one is `hpai`), never by card number. Turn them on in any combination and watch the indicator at the top of the screen. The window shows the colours that should light for what is running (red `#CF5665` main microphone, orange `#D98847` low-power microphone, green `#5FC481` camera, split when several run), what the kernel reports (the ISP's `capture_active` where the kernel has it, each microphone PCM's state and owner) and what GNOME Shell's watcher (`aurora-capture-state`) reports.
+
+- Each microphone has a level meter and a playback switch (loopback to the default output, where speaker protection sits). Playback starts off and muted; use headphones on a laptop before turning it up.
+- A Mac without a camera or microphone (the Mac mini) shows the switch greyed out with the reason.
+- If the kernel refuses capture (EPERM or ENODEV, for example while the panel is off) the row says "blocked by the privacy gate" instead of failing.
+- Nothing is recorded: frames and samples stay in memory and are dropped. Nothing is written to disk or sent anywhere. "Show the picture" can be turned off while the camera keeps running.
+- Run as root (over ssh) it re-runs itself as the logged-in desktop user, whose session owns the camera, the microphones and PipeWire.
+
+Headless, for indicator tests by agents: the same sources without a window, one status line a second, then a summary (`--json` for JSON lines). Exit 0: everything ran; 2: a requested device is absent; 3: the privacy gate refused capture; 1: any other failure.
+
+    aurora-diag privacy-demo --camera --hq-mic --lp-mic --seconds 10
+    aurora-diag privacy-demo --lp-mic --seconds 3 --json
+    aurora-diag privacy-demo --window --camera --hide-picture --seconds 15   # the window with sources on, closes itself
+
+Needs PyGObject, GStreamer (good plugins, PipeWire's GStreamer plugin) and, for the window, GTK 4 and the GTK 4 video sink; the packages recommend them.
+
+![Privacy indicator demo](docs/screenshots/j616s-privacy-demo.png)
 ![Motion demo](docs/screenshots/j616s-demo-motion.png)
 
 ## What it covers
@@ -266,6 +289,7 @@ One module per area, each one a generic discovery over the kernel's interfaces:
 | `subsystems.py`, `services.py` | hardware blocks against the device tree; userspace services and Touch ID state |
 | `sections.py` | the thirteen categories behind the overview, the drill-downs, `show`, `coverage` and the inventory in check and snapshot |
 | `demos.py` | the demo list: discovery, the motion drawing, start and stop, result parsing |
+| `privacydemo.py`, `privacydemo_gui.py` | the privacy indicator demo: camera and microphone discovery, GStreamer sources, the expected indicator, the window |
 | `kms.py`, `edid.py` | read-only DRM ioctls (connectors, properties, CRTCs, the flattened tree's node order); EDID and DCP dictionary decoders |
 | `check.py`, `snapshot.py`, `report.py`, `probe.py` | the agent side: verdicts, snapshots and diffs, bug reports, per-probe deadlines |
 | `status.py`, `privacy.py` | what works on one page; taking personal data out of reports |
@@ -281,7 +305,7 @@ The tests run against a fake `/sys`, `/proc` and device tree (`AURORA_DIAG_ROOT`
 
 ## Packages
 
-Opt-in packages for Fedora (`packaging/fedora`), Arch (`packaging/arch`) and NixOS (`packaging/nix`). Python 3 is the only hard dependency. Textual, vulkan-tools, alsa-utils and Mesa's demos are recommended.
+Opt-in packages for Fedora (`packaging/fedora`), Arch (`packaging/arch`) and NixOS (`packaging/nix`). Python 3 is the only hard dependency. Textual, vulkan-tools, alsa-utils and Mesa's demos are recommended, and PyGObject, GTK 4 and GStreamer for the privacy demo.
 
 ## Licence
 
