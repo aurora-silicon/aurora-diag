@@ -224,6 +224,15 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
               and (on_card(s) or str(s.get("node.name", "")).startswith("sgv2.mic."))]
     row(not others, "no other source on the microphone card", ", ".join(others) or "none")
 
+    # macOS never puts the board code in a device name ("MacBook Neo
+    # Microphone", not "MacBook Neo J700 Microphone"): no input or output
+    # the desktop lists for this Mac's own audio may carry one.
+    own = [n for n in nodes if n.get("media.class") in ("Audio/Source", "Audio/Sink")
+           and (str(n.get("node.name", "")).startswith("sgv2.") or str(n.get("alsa.id", "")).startswith("Apple"))]
+    coded = ["%s %r" % (n.get("node.name"), n.get("node.description")) for n in own
+             if BOARD_CODE.search(str(n.get("node.description", "")))]
+    row(not coded, "no board code in the Mac's device names", ", ".join(coded) or "none")
+
     def lpai(n):
         path = str(n.get("api.alsa.path", ""))
         return (n.get("api.alsa.pcm.id") == LPMIC[0]
@@ -238,6 +247,7 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
     return (0 if all(r[0] == PASS for r in rows) else 1), rows
 
 
+BOARD_CODE = re.compile(r"\b[JK]\d{3}[a-z]{0,2}\b")
 CAPTURED = "captured"
 REFUSED = "refused"
 

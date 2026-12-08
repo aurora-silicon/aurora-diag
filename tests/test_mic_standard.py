@@ -110,6 +110,20 @@ class MicStandard(unittest.TestCase):
             self.assertIn("no other source on the microphone card", failed)
             self.assertIn("no PipeWire node on the low-power microphone", failed)
 
+    def test_a_board_code_in_a_device_name_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            coded = [dict(n) for n in GOOD]
+            for n in coded:
+                if n.get("node.name") == "sgv2.mic.j615":
+                    n["node.description"] = "MacBook Air J615 Microphone"
+            st, rows = self.run_check(Fake(t), sources=coded)
+            self.assertIn("no board code in the Mac's device names", self.failed(rows))
+            spk = {"node.name": "sgv2.voicing.j615", "node.description": "MacBook Air J615 Speakers", "media.class": "Audio/Sink"}
+            st, rows = self.run_check(Fake(t), sources=GOOD + [spk])
+            self.assertEqual(self.failed(rows), ["no board code in the Mac's device names"])
+            ok = {"node.name": "sgv2.voicing.j615", "node.description": "MacBook Air Speakers", "media.class": "Audio/Sink"}
+            self.assertEqual(self.run_check(Fake(t), sources=GOOD + [ok])[0], 0)
+
     def test_the_default_is_the_built_in_or_an_external_choice(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(self.run_check(Fake(t), default="alsa_input.usb-headset")[0], 0)
