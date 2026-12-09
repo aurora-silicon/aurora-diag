@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
 """dj-check helpers: redaction, pw-top parsing, the ADT reader, the verdict."""
 
+import hashlib
 import io
 import os
+from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -137,28 +140,30 @@ class Report(unittest.TestCase):
 
 
 class OneLiner(unittest.TestCase):
-    """dj-check.sh downloads and unpacks only after sudo, as root."""
+    """dj-check.sh checks the download and extracts a verified root-owned copy."""
 
     def setUp(self):
-        self.sh, tar = shutil.which("sh"), shutil.which("tar")
-        if not (self.sh and tar):
-            self.skipTest("needs sh and tar")
+        self.sh, tar, sha256sum = map(shutil.which, ("sh", "tar", "sha256sum"))
+        if not (self.sh and tar and sha256sum):
+            self.skipTest("needs sh, tar, and sha256sum")
         self.tmp = tempfile.TemporaryDirectory()
         t = self.t = self.tmp.name
         bindir, self.log = os.path.join(t, "bin"), os.path.join(t, "log")
+        self.bin = Path(bindir)
         os.makedirs(bindir)
-        tgz = os.path.join(t, "main.tar.gz")
+        tgz = os.path.join(t, "release.tar.gz")
         with tarfile.open(tgz, "w:gz") as tf:
             data = b"#!/bin/sh\n"
-            ti = tarfile.TarInfo("aurora-diag-main/bin/aurora-diag")
+            ti = tarfile.TarInfo("aurora-diag-release/bin/aurora-diag")
             ti.size, ti.mode = len(data), 0o755
             tf.addfile(ti, io.BytesIO(data))
         # Stubs: sudo marks what runs under it; nothing reaches the network.
         stubs = {
             "id": 'echo 1000',
-            "sudo": 'FAKE_ROOT=1 exec "$@"',
-            "curl": 'echo "curl root=${FAKE_ROOT:-0}" >> "$LOG"; cat "$TGZ"',
-            "wget": 'echo "wget root=${FAKE_ROOT:-0}" >> "$LOG"; cat "$TGZ"',
+            "sudo": 'echo sudo >> "$LOG"; FAKE_ROOT=1 exec "$@"',
+            "curl": 'echo "curl root=${FAKE_ROOT:-0} $2" >> "$LOG"; cp "$TGZ" "$4"',
+            "wget": 'echo "wget root=${FAKE_ROOT:-0} $3" >> "$LOG"; cp "$TGZ" "$2"',
+            "sha256sum": 'echo "sha256sum root=${FAKE_ROOT:-0}" >> "$LOG"; exec %s "$@"' % sha256sum,
             "tar": 'echo "tar root=${FAKE_ROOT:-0}" >> "$LOG"; exec %s "$@"' % tar,
             "python3": 'echo "python root=${FAKE_ROOT:-0} $*" >> "$LOG"; test -f "$2"',
         }
@@ -166,27 +171,32 @@ class OneLiner(unittest.TestCase):
             with open(os.path.join(bindir, name), "w") as f:
                 f.write("#!%s\n%s\n" % (self.sh, body))
             os.chmod(os.path.join(bindir, name), 0o755)
+        for name in ("sh", "cat", "cp", "gzip", "mktemp", "rm"):
+            self.bin.joinpath(name).symlink_to(shutil.which(name))
         open(self.log, "w").close()
-        self.env = {"PATH": bindir + ":/usr/bin:/bin", "LOG": self.log, "TGZ": tgz, "TMPDIR": t}
+        self.env = {"PATH": bindir, "LOG": self.log, "TGZ": tgz, "TMPDIR": t}
+        self.launcher = Path(HERE).parent.joinpath("dj-check.sh").read_text()
+        self.digest = hashlib.sha256(Path(tgz).read_bytes()).hexdigest()
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_script(self, *args, **env):
-        return subprocess.run([self.sh, os.path.join(os.path.dirname(HERE), "dj-check.sh")] + list(args),
-                              env=dict(self.env, **env), capture_output=True, text=True, timeout=60)
+    def run_script(self, *args, digest):
+        script, replaced = re.subn(r"^SHA256=[0-9a-f]{64}$", f"SHA256={digest}", self.launcher, flags=re.M)
+        self.assertEqual(replaced, 1)
+        return subprocess.run([self.sh, "-c", script, "dj-check.sh", *args],
+                              env=self.env, capture_output=True, text=True, timeout=60)
 
     def ran(self):
         with open(self.log) as f:
             return f.read().splitlines()
 
-    def test_download_and_unpack_run_as_root(self):
-        r = self.run_script("--no-listen")
+    def test_verifies_before_sudo_and_again_before_extraction(self):
+        r = self.run_script("--no-listen", digest=self.digest)
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = self.ran()
-        self.assertTrue(lines, "nothing ran")
-        for ln in lines:
-            self.assertIn("root=1", ln, lines)
+        self.assertRegex(lines[0], r"^curl root=0 https://codeload\.github\.com/aurora-silicon/aurora-diag/tar\.gz/[0-9a-f]{40}$")
+        self.assertEqual(lines[1:5], ["sha256sum root=0", "sudo", "sha256sum root=1", "tar root=1"])
         self.assertTrue(lines[-1].startswith("python root=1 -I "), lines)
         self.assertTrue(lines[-1].endswith("/bin/aurora-diag dj-check --no-listen"), lines)
         # Unpacked under a fixed /tmp template, not the caller's TMPDIR, and
@@ -194,12 +204,24 @@ class OneLiner(unittest.TestCase):
         script = lines[-1].split()[3]
         self.assertTrue(script.startswith("/tmp/aurora-diag."), script)
         self.assertFalse(os.path.exists(os.path.dirname(os.path.dirname(script))))
-        self.assertEqual(sorted(os.listdir(self.t)), ["bin", "log", "main.tar.gz"])
+        self.assertEqual(sorted(os.listdir(self.t)), ["bin", "log", "release.tar.gz"])
 
-    def test_refuses_a_ref_that_is_not_a_name(self):
-        r = self.run_script(AURORA_DIAG_REF="../x")
-        self.assertEqual(r.returncode, 2)
-        self.assertEqual(self.ran(), [])
+    def test_refuses_a_mismatched_archive_before_sudo(self):
+        r = self.run_script(digest="0" * 64)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("failed SHA-256 verification", r.stderr)
+        lines = self.ran()
+        self.assertTrue(lines[0].startswith("curl root=0 "), lines)
+        self.assertEqual(lines[1:], ["sha256sum root=0"])
+        self.assertEqual(sorted(os.listdir(self.t)), ["bin", "log", "release.tar.gz"])
+
+    def test_wget_uses_the_same_verification_path(self):
+        self.bin.joinpath("curl").unlink()
+        result = self.run_script("--no-listen", digest=self.digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.ran()
+        self.assertRegex(lines[0], r"^wget root=0 https://codeload\.github\.com/aurora-silicon/aurora-diag/tar\.gz/[0-9a-f]{40}$")
+        self.assertEqual(lines[1:5], ["sha256sum root=0", "sudo", "sha256sum root=1", "tar root=1"])
 
 
 class SpeakerOwnerVerdict(unittest.TestCase):

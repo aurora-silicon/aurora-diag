@@ -196,9 +196,20 @@ The JSON formats (`check`, `snapshot`, `diff`, the log) carry a `schema` and a `
 
 `dj-check` is a one-command check for a tester's own Mac on Fedora, Arch Linux ARM or NixOS. It needs no install:
 
-    curl -fsSL https://raw.githubusercontent.com/aurora-silicon/aurora-diag/main/dj-check.sh | sh
+```sh
+(
+    set -eu
+    launcher=$(mktemp)
+    trap 'rm -f -- "$launcher"' EXIT
+    curl -fsSL https://raw.githubusercontent.com/aurora-silicon/aurora-diag/main/dj-check.sh -o "$launcher"
+    printf '%s  %s\n' 'fa1d98c9df63a801a44e0ee18b1bebd21fda0bd25ab38bd3d6da3fdd0c36afed' "$launcher" | sha256sum --check --status
+    sh "$launcher"
+)
+```
 
-The script asks sudo for your password first; root then downloads this repository into a new directory only root can write, runs `aurora-diag dj-check` from it and removes it. From a checkout, `sudo bin/aurora-diag dj-check` does the same.
+The launcher verifies the pinned diagnostic archive before asking for your sudo password. It also verifies the copy in a root-owned directory before extracting and running it. From a checkout you can run `sudo bin/aurora-diag dj-check` directly.
+
+The launcher checksum changes when the snapshot is refreshed. If a saved copy of the command fails verification, copy the current command from this section.
 
 It reads only. It prints a PASS/FAIL table and writes `~/aurora-dj-check-<time>.txt` (plus `.json`; new files, readable only by you) with host and user names, MAC and IP addresses and the serial number taken out.
 
