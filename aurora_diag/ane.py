@@ -12,13 +12,14 @@ from . import sysfs
 
 BENCHMARK = "/var/lib/omarchy-ane-tools/last-benchmark.json"
 # SoC families supported by the ANE ABI and device-tree bindings. Unknown
-# chips deliberately stay unknown; an explicit H13..H17 attribute wins.
+# chips deliberately stay unknown; an explicit H13..H18 attribute wins.
 SOC_GENERATIONS = {
     "t8103": "H13", "t6000": "H13", "t6001": "H13", "t6002": "H13",
     "t8112": "H14", "t6020": "H14", "t6021": "H14", "t6022": "H14",
     "t8122": "H15", "t6030": "H15", "t6031": "H15", "t6034": "H15",
     "t8132": "H16", "t6040": "H16", "t6041": "H16", "t6042": "H16",
-    "t8140": "H17",
+    "t8140": "H17", "t8142": "H17", "t6050": "H17",
+    "t8152": "H18",
 }
 
 
@@ -149,11 +150,11 @@ def _first(path, names):
 
 
 def generation(compat, explicit=None):
-    m = re.fullmatch(r"[Hh]?(1[3-7])", explicit or "")
+    m = re.fullmatch(r"[Hh]?(1[3-8])", explicit or "")
     if m:
         return "H" + m[1]
     for c in compat:
-        m = re.fullmatch(r"apple,h(1[3-7])-ane", c)
+        m = re.fullmatch(r"apple,h(1[3-8])-ane", c)
         if m:
             return "H" + m[1]
         chip = c.removeprefix("apple,").removesuffix("-ane")
@@ -368,14 +369,14 @@ def checks(data):
             out.append(row(n["path"], "warn", reason))
         if n["status"] not in ("okay", "ok", None):
             fix = "install a board DT enabling the ANE and its DARTs and power domains"
-            if n["generation"] in ("H16", "H17"):
+            if n["generation"] in ("H16", "H17", "H18"):
                 fix += " with bootloader firmware TEXT/DATA reservations and a Linux ownership provider where required"
             out.append(row(n["path"], "fail", "ANE DT status is %s; %s." % (n["status"], fix)))
         elif not n["driver_bound"]:
             fix = "install kernel-aurora (Fedora), linux-aurora (ALARM), or the nixos-aurora kernel with the ANE driver for %s and inspect probe errors for its DART and power-domain dependencies" % (n["generation"] or "this SoC")
             if n["generation"] == "H14":
                 fix += " and fetch missing apple/ane firmware with omarchy-ane-firmware-fetch (on NixOS, configure aurora.ane.firmwarePackage and rebuild)"
-            elif n["generation"] in ("H16", "H17"):
+            elif n["generation"] in ("H16", "H17", "H18"):
                 fix += " including bootloader-preloaded firmware reservations and any required Linux ownership provider"
             cause = "ANE driver is unbound" if not n["driver"] else "ANE node is bound to %s instead of an ANE driver" % n["driver"]
             out.append(row(n["path"], "fail", "%s; %s." % (cause, fix)))

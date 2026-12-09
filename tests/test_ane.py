@@ -69,14 +69,20 @@ class TestANE(AneBase):
         self.assertTrue(all(r["writable"] is False for r in rows))
         self.assertEqual([r for r in ane.checks(ane.collect()) if r["name"].endswith("health")][0]["level"], "pass")
 
-    def test_generation_h13_to_h17_and_unknown(self):
-        for gen in range(13, 18):
+    def test_generation_h13_to_h18_and_unknown(self):
+        for gen in range(13, 19):
             self.assertEqual(ane.generation(["apple,h%d-ane" % gen]), "H%d" % gen)
             self.assertEqual(ane.generation([], str(gen)), "H%d" % gen)
-        for chip, gen in (("t8103", "H13"), ("t6021", "H14"), ("t6031", "H15"), ("t6041", "H16")):
+            self.assertEqual(ane.generation([], "H%d" % gen), "H%d" % gen)
+            self.assertEqual(ane.generation([], "h%d" % gen), "H%d" % gen)
+        for chip, gen in (("t8103", "H13"), ("t6021", "H14"), ("t6031", "H15"), ("t6041", "H16"),
+                          ("t8140", "H17"), ("t8142", "H17"), ("t6050", "H17"), ("t8152", "H18")):
             self.assertEqual(ane.generation(["apple,%s-ane" % chip]), gen)
+        self.assertEqual(ane.generation(["apple,t8142-ane"], "H18"), "H18")
         self.assertIsNone(ane.generation(["apple,t9999-ane"]))
-        self.assertIsNone(ane.generation([], "18"))
+        self.assertIsNone(ane.generation(["apple,h19-ane"]))
+        self.assertIsNone(ane.generation([], "12"))
+        self.assertIsNone(ane.generation([], "19"))
 
     def test_no_ane_and_other_accelerators(self):
         self.assertEqual(ane.collect()["devices"], [])
