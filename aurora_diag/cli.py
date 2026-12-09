@@ -955,7 +955,7 @@ def parser():
     x.add_argument("--samples", type=int, default=3, help="intervals after baseline (1..60, total at most 30s)")
     x = sub.add_parser("mic-standard", help="does this Mac follow the built-in microphone standard (ALSA names/order, one PipeWire microphone, no lpai node); read only unless --gate")
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
-    x.add_argument("--gate", action="store_true", help="also open the lpai PCM for a second: must capture with the panel on, be refused (EPERM) with it off")
+    x.add_argument("--gate", action="store_true", help="also open the lpai PCM for a second: where the node routes it to an indicator (apple,lpai-indicator) it must capture with the panel on and be refused (EPERM) with it off; without that route it must capture (INFO)")
     x = sub.add_parser("dj-check", help="speaker fix, speaker info, Touch ID and radio checks with a PASS/FAIL table and a redacted report (root)")
     x.add_argument("--no-listen", action="store_true", help="skip the optional listening step (no prompt, no sound)")
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")

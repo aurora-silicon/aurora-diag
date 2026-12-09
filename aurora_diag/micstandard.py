@@ -18,10 +18,15 @@ it is a kernel ALSA device only, never a desktop input.
 
 Read only by default: nothing opens a PCM (the card information comes from
 the control device), so the check never asks for the capture indicator.
---gate also opens the lpai PCM for a moment: with the panel on it must
-capture (the orange indicator shows), with the panel off the kernel must
-refuse it (EPERM). Exit 0 when every row passes, 1 when one fails, 2 when
-the Mac has no built-in microphones (Mac mini, Mac Studio)."""
+--gate also opens the lpai PCM for a moment. Where the audio node routes the
+low-power microphone to a capture indicator (apple,lpai-indicator), it must
+capture with the panel on (the orange indicator shows) and the kernel must
+refuse it with the panel off (EPERM). Without that route (the camera-light
+Macs, whose desktop shows the indicator for now) it must capture either way,
+reported as INFO. The PCM's idle capture_privacy_indicator ("kernel" or
+"none"), where the kernel has it, must agree with the node. Exit 0 when no
+row fails, 1 when one fails, 2 when the Mac has no built-in microphones
+(Mac mini, Mac Studio)."""
 
 import errno
 import fcntl
@@ -32,7 +37,7 @@ import struct
 import subprocess
 import sys
 
-PASS, FAIL = "PASS", "FAIL"
+PASS, FAIL, INFO = "PASS", "FAIL", "INFO"
 HQAI = ("hpai", "HQAI (High Quality Array Interface)")
 LPMIC = ("lpai", "LPMic (Low-Power Microphone)")
 # The older kernels' microphone cards, to say what a Mac still runs.
@@ -116,7 +121,9 @@ def dt_mic(dt="/proc/device-tree"):
         names = [x.decode("utf-8", "replace") for x in (_read(os.path.join(d, "dma-names")) or b"").split(b"\0") if x]
         if status in ("", "okay", "ok") and ("dma" in names or "hpai" in names):
             return {"chassis": _str(_read(os.path.join(d, "apple,chassis-name"))),
-                    "kind": _str(_read(os.path.join(d, "apple,machine-kind"))), "family": family}
+                    "kind": _str(_read(os.path.join(d, "apple,machine-kind"))), "family": family,
+                    "lpai_indicator": "apple,lpai-indicator" in files,
+                    "hpai_indicator": "apple,hpai-indicator" in files}
     return None
 
 
@@ -151,8 +158,16 @@ def pw_sources(user=None):
     return sources, default
 
 
-def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sources, user=None, gate=None):
-    """(exit status, rows); a row is (PASS|FAIL, item, detail)."""
+def lpai_owner(number, sysfs="/sys/class/sound"):
+    """The lpai PCM's capture_privacy_indicator ("kernel" or "none"), or None
+    on a kernel without the attribute. Read while idle: an active capture can
+    read "none" for a while on a kernel-owned PCM."""
+    return _str(_read(os.path.join(sysfs, "pcmC%dD1c" % number, "capture_privacy_indicator"))) or None
+
+
+def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sources, user=None, gate=None,
+          sysfs="/sys/class/sound"):
+    """(exit status, rows); a row is (PASS|FAIL|INFO, item, detail)."""
     rows = []
 
     def row(ok, item, detail=""):
@@ -196,8 +211,18 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
 
     # -- the gate (opt-in: opens the lpai PCM for a moment)
     if gate is not None and 1 in pcms:
+        gated = mic is None or mic["lpai_indicator"]
+        owner = lpai_owner(card["number"], sysfs)
+        if owner is not None:
+            row(owner == ("kernel" if gated else "none"), "lpai indicator owner matches the node",
+                "%s, node %s apple,lpai-indicator" % (owner, "has" if gated else "has no"))
         panel, outcome = gate(card["id"], comp)
-        if panel is None:
+        if not gated:
+            if outcome == CAPTURED:
+                rows.append((INFO, "lpai ungated (interim, camera-light Mac)", "captured; the desktop shows the indicator"))
+            else:
+                row(False, "lpai captures (ungated, camera-light Mac)", outcome)
+        elif panel is None:
             row(False, "lpai gate", "no internal panel state to read")
         elif panel:
             row(outcome == CAPTURED, "lpai captures with the panel on (orange)", outcome)
@@ -246,7 +271,7 @@ def check(proc="/proc/asound", dev="/dev/snd", dt="/proc/device-tree", pw=pw_sou
         s.get("node.name") == default and on_card(s) for s in sources) and not str(default).startswith("sgv2.mic.")
     row(default == name or external, "default input is %s" % name,
         "default %s%s" % (default, " (an external input the user chose)" if external else ""))
-    return (0 if all(r[0] == PASS for r in rows) else 1), rows
+    return (0 if all(r[0] != FAIL for r in rows) else 1), rows
 
 
 BOARD_CODE = re.compile(r"\b[JK]\d{3}[a-z]{0,2}\b")
