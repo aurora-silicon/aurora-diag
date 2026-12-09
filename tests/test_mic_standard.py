@@ -24,7 +24,7 @@ def write(path, data):
 class Fake:
     def __init__(self, t, card="AppleJ615Mic", short="MacBook Air Microphones", driver="aop_audio",
                  pcms=((0, "hpai", "HQAI (High Quality Array Interface)"), (1, "lpai", "LPMic (Low-Power Microphone)")),
-                 chassis="J615", mic=True):
+                 chassis="J615", mic=True, indicators=True):
         self.proc, self.dt = os.path.join(t, "proc"), os.path.join(t, "dt")
         write(os.path.join(self.proc, "cards"),
               " 0 [%-15s]: %s - %s\n                      %s\n 1 [AppleJ615      ]: macaudio - MacBook Air J615\n"
@@ -37,6 +37,9 @@ class Fake:
             write(os.path.join(a, "apple,chassis-name"), chassis.encode() + b"\0")
             write(os.path.join(a, "apple,machine-kind"), b"MacBook Air\0")
             write(os.path.join(a, "dma-names"), b"dma\0")
+            if indicators:
+                for p in ("apple,hpai-indicator", "apple,lpai-indicator"):
+                    write(os.path.join(a, p), b"\0\0\0\x4d")
 
 
 def pw(sources, default=None):
@@ -57,11 +60,15 @@ LPMIC_NODE = {"node.name": "alsa_input.platform-sound.lpai", "node.description":
 
 
 class MicStandard(unittest.TestCase):
-    def run_check(self, fake, sources=GOOD, default="sgv2.mic.j615", comp="hqai:3ch@48000 lpmic:3ch@16000", gate=None):
+    def run_check(self, fake, sources=GOOD, default="sgv2.mic.j615", comp="hqai:3ch@48000 lpmic:3ch@16000", gate=None,
+                  owner=None):
+        sysfs = os.path.join(fake.proc, "..", "sys-class-sound")
+        if owner is not None:
+            write(os.path.join(sysfs, "pcmC0D1c", "capture_privacy_indicator"), owner + "\n")
         orig = ms.components
         ms.components = lambda n, dev="/dev/snd": comp
         try:
-            return ms.check(proc=fake.proc, dt=fake.dt, pw=pw(sources, default), gate=gate)
+            return ms.check(proc=fake.proc, dt=fake.dt, pw=pw(sources, default), gate=gate, sysfs=sysfs)
         finally:
             ms.components = orig
 
@@ -153,6 +160,26 @@ class MicStandard(unittest.TestCase):
                 for panel in (True, False):
                     st, rows = self.run_check(Fake(t), gate=lambda c, comp: (panel, broken))
                     self.assertEqual(st, 1)
+
+    def test_an_ungated_lpai_is_info(self):
+        # camera-light Macs (no apple,lpai-indicator, linux#5246): capture either way, reported as INFO
+        for panel in (True, False, None):
+            with tempfile.TemporaryDirectory() as t:
+                st, rows = self.run_check(Fake(t, indicators=False), gate=lambda c, comp: (panel, ms.CAPTURED))
+                self.assertEqual(st, 0)
+                self.assertIn((ms.INFO, "lpai ungated (interim, camera-light Mac)", "captured; the desktop shows the indicator"), rows)
+                st, rows = self.run_check(Fake(t, indicators=False), gate=lambda c, comp: (panel, ms.REFUSED))
+                self.assertEqual(self.failed(rows), ["lpai captures (ungated, camera-light Mac)"])
+
+    def test_the_kernel_owner_matches_the_node(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(self.run_check(Fake(t), gate=lambda c, comp: (False, ms.REFUSED), owner="kernel")[0], 0)
+            st, rows = self.run_check(Fake(t), gate=lambda c, comp: (False, ms.REFUSED), owner="none")
+            self.assertEqual(self.failed(rows), ["lpai indicator owner matches the node"])
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(self.run_check(Fake(t, indicators=False), gate=lambda c, comp: (False, ms.CAPTURED), owner="none")[0], 0)
+            st, rows = self.run_check(Fake(t, indicators=False), gate=lambda c, comp: (False, ms.CAPTURED), owner="kernel")
+            self.assertEqual(self.failed(rows), ["lpai indicator owner matches the node"])
 
     def test_the_lpai_capture_outcomes(self):
         import errno
