@@ -184,7 +184,7 @@ JSON lines in the log format ([LOG.md](LOG.md)); each reading is an event `readi
 
 `checks` is added by the CLI; the dashboard's `slow.ane` contains the inventory alone. A timed-out CLI probe instead emits `schema`, `version`, `error` and exits 2. `check --only ane` uses the ordinary check schema/exit rules (0/1/2). ANE rows may omit `device` for probe/absence/invalid saved-file warnings.
 
-Unknown/unreadable fields are null, not zero. `generation` is H13..H17 when explicitly exposed or mapped from a known compatible. `firmware_source` identifies a driver attribute (`firmware_version`/`fw_version`) or a DT property; DT firmware is not evidence that firmware is running. `performance_level` is the driver's text from `performance_level`/`perf_level`, with no implied frequency unit. `power_state` is `power/runtime_status`. `wedged` is the kernel's nonnegative integer, null if absent/malformed. Health passes on zero wedged status, warns on nonzero cumulative errors or absent health evidence, and fails when wedged is nonzero or runtime power state is `error`. Suspension is healthy.
+Unknown/unreadable fields are null, not zero. `generation` is H13..H18 when explicitly exposed or mapped from a known compatible. `firmware_source` identifies a driver attribute (`firmware_version`/`fw_version`) or a DT property; DT firmware is not evidence that firmware is running. `performance_level` is the driver's text from `performance_level`/`perf_level`, with no implied frequency unit. `power_state` is `power/runtime_status`. `wedged` is the kernel's nonnegative integer, null if absent/malformed. Health passes on zero wedged status, warns on nonzero cumulative errors or absent health evidence, and fails when wedged is nonzero or runtime power state is `error`. Suspension is healthy.
 
 `counters` parses integer key/value lines in `ane_stats`; `error_counters` retains keys containing error/fault/timeout/reset/crash and optional standalone `errors`, `error_count`, `timeouts`, `faults`, `resets`, `crashes`. An empty map means no counters exposed. `client_count` uses sysfs when available or unique DRM client IDs from device-matching `/proc/*/fd` and fdinfo. `clients_complete: false` makes the number a lower bound; null means no reliable number was available. Processes may exit during collection, so the count is a sample, not an atomic system snapshot.
 
@@ -236,7 +236,7 @@ The baseline export (`aurora_diag/macos_baseline.json`, installed with the modul
 DT path. Entries contain `path`, `compatible`, `generation`, `status`, `driver`,
 `platform_device`, `driver_bound`, `accelerators` and `issues`. Disabled/unbound nodes appear
 even without `/sys/class/accel`. Missing status means `okay`; denied status is
-null and carries an issue. T8140 is H17. Unknown compatibles stay unknown.
+null and carries an issue. T8140, T8142 and T6050 are H17; T8152 is H18. Unknown compatibles stay unknown.
 Top-level `issues` reports tree enumeration errors.
 
 Each accelerator adds `driver_bound`, `dt_node`, `dt_status`, `memory_vote`,

@@ -36,8 +36,9 @@ class TestANEStatus(AneBase):
         return " ".join(c["reason"] for c in ane.checks(ane.collect()))
 
     def test_generation_fixtures_and_live_dt_deduplication(self):
-        for chip, generation in (("t6000", "H13"), ("t6021", "H14"),
-                                 ("t6041", "H16"), ("t8140", "H17")):
+        for chip, generation in (("t6000", "H13"), ("t6021", "H14"), ("t6041", "H16"),
+                                 ("t8140", "H17"), ("t8142", "H17"), ("t6050", "H17"),
+                                 ("t8152", "H18")):
             with self.subTest(chip=chip):
                 # A separate fixture root for every generation.
                 old = sysfs.ROOT
@@ -52,8 +53,12 @@ class TestANEStatus(AneBase):
                     self.assertEqual(d["compatible"][0], "apple,%s-ane" % chip)
                     self.assertEqual(d["dt_status"], "okay")
                     self.assertEqual(data["dt_nodes"][0]["driver"], "ane")
+                    self.assertEqual(data["dt_nodes"][0]["generation"], generation)
                     self.assertEqual(d["counters"], {"busy_ns": 2000, "jobs": 20, "timeouts": 0, "faults": 0})
                     self.assertEqual(d["power_state"], "suspended")
+                    rows = {r["name"]: r for r in ane.checks(data)}
+                    self.assertEqual(rows["/dev/accel/accel0"]["reason"], "driver ane, generation %s" % generation)
+                    self.assertEqual(rows["/dev/accel/accel0 telemetry"]["level"], "pass")
                 finally:
                     sysfs.ROOT = old
                     self.root = old_root
@@ -64,6 +69,13 @@ class TestANEStatus(AneBase):
         self.assertEqual(data["devices"], [])
         self.assertEqual(data["dt_nodes"][0]["generation"], "H17")
         self.assertIn("status is disabled", self.reasons())
+        self.assertIn("ownership provider", self.reasons())
+        w(self.root, dt + "/status", "okay\0")
+        self.assertIn("driver is unbound", self.reasons())
+        self.assertIn("firmware reservations", self.reasons())
+        w(self.root, dt + "/compatible", "apple,t8152-ane\0")
+        w(self.root, dt + "/status", "disabled\0")
+        self.assertEqual(ane.collect()["dt_nodes"][0]["generation"], "H18")
         self.assertIn("ownership provider", self.reasons())
         w(self.root, dt + "/status", "okay\0")
         self.assertIn("driver is unbound", self.reasons())
