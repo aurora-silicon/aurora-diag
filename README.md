@@ -43,6 +43,40 @@ Reading needs no privileges, though root sees more (debugfs, dmesg, speakerguard
 
 The rows come from the same probes as `show` and the dashboard. `--json` prints one document ([docs/SCHEMA.md](docs/SCHEMA.md)); the exit code is 2 when a block is broken or a service failed, 1 when one is partial.
 
+## Device support reports
+
+Run `aurora-diag device-report > device.json` as a regular user on the Mac.
+It reads the board from the device tree and uses the same feature checklist
+as the [support page](https://aurorasilicon.org/devices/). It checks boot,
+online CPUs, internal NVMe activity, wireless link traffic and internal panel
+state where applicable. It never plays audio, wakes a display, starts a GPU
+workload, writes to storage for testing or suspends the Mac.
+
+The JSON document contains a proposed `results[board]` fragment for the
+website's `src/data/support.json`, the source of the observations and an
+`unverified` checklist. The notes describe the scope of each observation.
+An enabled panel still needs a visual check. A missing peripheral, permission
+error or inconclusive probe leaves the feature out of the proposed results.
+The exit code is zero when a report was produced and 2 for invalid input.
+
+To include reviewed hardware tests, generate a separate report on any host
+with PyYAML and a trusted hardware-validation checkout. For example:
+
+    aurora-diag device-report --validation ../hardware-validation --device j293 \
+        --compare ../aurora-silicon.github.io/src/data/support.json > j293.json
+
+The importer reads only that board's status file. It carries dated evidence,
+notes and build references for mapped features. `--compare` works in either
+mode and lists state differences. Check dates, kernel, boot chain, test scope
+and known regressions before copying individual records. Review imported
+notes and URLs for private data. Never replace a board with the fragment.
+Nothing is uploaded or edited automatically.
+
+Regenerate the offline checklist with Node 24.5 or newer from a trusted
+website checkout after its device or feature rules change:
+
+    node tools/device-catalog.mjs ../aurora-silicon.github.io > aurora_diag/device_catalog.py
+
 ## Bug reports
 
 `aurora-diag report` collects the machine, kernel, firmware, GPU, Mesa, Vulkan, GL, sensors, fans, bound drivers and the last kernel errors into one JSON and one text file. Before anything is printed or written it takes out the host name, login and real names, home paths, MAC and IP addresses, the serial number, Wi-Fi network names and UUIDs. Files are named after the board (`aurora-diag-report-apple-j413-<time>`) and are readable only by their owner. Read the text file before you attach it; `--no-redact` keeps everything for local use.

@@ -435,6 +435,11 @@ def cmd_report(args, m):
             print("written: %s %s" % paths, file=sys.stderr)
 
 
+def cmd_device_report(args, m):
+    from . import device_report
+    return device_report.run(args, m)
+
+
 def cmd_status(args, m):
     """What works on this Mac: software, every block reported vs working,
     GPU APIs and services."""
@@ -881,6 +886,10 @@ def parser():
     x.add_argument("-f", "--follow", action="store_true")
     x.add_argument("--session")
     x.add_argument("--event", action="append", help="only this event (repeatable): set refuse restored sample ...")
+    x = sub.add_parser("device-report", help="website support evidence and remaining checks as JSON")
+    x.add_argument("--validation", metavar="DIR", help="read a hardware-validation checkout offline")
+    x.add_argument("--device", metavar="BOARD", help="board in the validation checkout")
+    x.add_argument("--compare", metavar="FILE", help="compare states with the site's support.json")
     x = sub.add_parser("report", help="one bug report: machine, kernel, firmware, GPU, Mesa, Vulkan, GL, sensors")
     x.add_argument("-o", "--output", help="also write the JSON and text report into this directory")
     x.add_argument("--no-redact", action="store_true",
@@ -965,6 +974,7 @@ def parser():
 
 COMMANDS = {
     "machine": cmd_machine, "sensors": cmd_sensors, "list": cmd_sensors, "log": cmd_log,
+    "device-report": cmd_device_report,
     "report": cmd_report, "status": cmd_status, "gpu": cmd_gpu, "ane": cmd_ane, "compare": cmd_compare, "check": cmd_check, "snapshot": cmd_snapshot,
     "diff": cmd_diff, "screenshot": cmd_screenshot, "show": cmd_show, "coverage": cmd_coverage, "demo": cmd_demo, "privacy-demo": cmd_privacy_demo, "mic-standard": cmd_mic_standard, "clocks": cmd_clocks, "subsys": cmd_subsys, "services": cmd_services, "summary": cmd_summary, "get": cmd_get,
     "set": cmd_set, "watch": cmd_watch, "fan": cmd_fan, "fan-guard": cmd_fan_guard,
@@ -976,7 +986,7 @@ COMMANDS = {
 }
 
 
-DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
+DOCUMENT_COMMANDS = ("device-report", "panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
 GLOBAL_FLAGS = ("--json", "--allow-unknown", "--dry-run")
 
 
@@ -1031,7 +1041,7 @@ def main(argv=None):
     except BrokenPipeError:
         return 0
     except (ValueError, OSError) as e:
-        if args.cmd in ("diff", "check"):
+        if args.cmd in ("diff", "check", "device-report"):
             print("aurora-diag: %s" % e, file=sys.stderr)
             return 2
         raise
