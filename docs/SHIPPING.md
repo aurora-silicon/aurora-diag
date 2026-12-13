@@ -60,3 +60,17 @@ capture browsing power --scenario browser --seconds 60
 - Confirm keyboard and trackpad response in U-Boot and again on Linux without a reset workaround. Linux event nodes establish enumeration only. Confirm Wi-Fi transfer and a connected Bluetooth device in use.
 - Check thermal response, power limits and sustained performance under the target workload. The bounded GPU probe verifies compute output, activity and performance-state movement. It cannot establish peak sustained performance.
 - Retain redacted JSON and actual exit codes for each arm, the release identity and any exceptions. Review files before publishing. Request the final visual and interaction check only after automated coverage and unresolved gaps are explicit.
+
+## Flatpak graphics
+
+Run as the desktop user after installing a trusted app with GPU access. Use its normal launcher environment without setting driver variables. Test the app ID and the matching Freedesktop branch separately.
+
+```bash
+bin/aurora-diag gate flatpak org.prismlauncher.PrismLauncher --json --log /dev/null
+bin/aurora-diag gate flatpak org.freedesktop.Platform//25.08 --json --log /dev/null
+bin/aurora-diag gate flatpak org.freedesktop.Platform//26.08 --json --log /dev/null
+```
+
+The gate runs the probe in place of the app command with the same sandbox permissions. Bare Platform tests explicitly request DRI. The runtime needs `/usr/bin/python3` and ctypes. The gate checks Mesa EGL, GLX and GBM lookup by library name, the mapped Gallium library and Apple hardware renderers for surfaceless OpenGL and GLES. This catches a stock GLX or GBM library in `/app/lib` even if the absolute EGL vendor manifest finds Aurora. An unavailable probe fails the gate.
+
+Also launch the unmodified app and verify its rendered output. A launcher can change library paths after startup. For GLX workloads confirm the actual GLX renderer, since direct rendering alone can still mean llvmpipe. Keep Flatpak checks separate from the privileged shipping command.
