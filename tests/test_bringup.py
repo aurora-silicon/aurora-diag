@@ -81,6 +81,24 @@ class TestSubsystems(Base):
         self.assertEqual(s["gpu"]["dt_firmware"], "13.5.2.0")
         self.assertEqual(s["iommu"]["kind"], "infra")
 
+    def test_usb4_pcie_tunnel_ondemand(self):
+        dt_node(self.root, "usb4-pcie-tunnel-0/pcie@1c50000000", "apple,t6040-pciec")
+        dt_node(self.root, "soc", "simple-bus")
+        dt_node(self.root, "soc/usb4-pcie-tunnel-1/pcie@3b0000000", "apple,t8112-pciec")
+        dt_node(self.root, "pcie@1cb0000000", "apple,t6041-pcie")
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["usb4-pcie-tunnel-0/pcie@1c50000000"]["state"]["level"], "off")
+        self.assertEqual(by_node["soc/usb4-pcie-tunnel-1/pcie@3b0000000"]["state"]["level"], "off")
+        self.assertEqual(by_node["pcie@1cb0000000"]["state"]["level"], "warn")
+        res = check.run(Machine(), api=False)
+        sub = {r.get("node"): r for r in res["checks"] if r["group"] == "subsys"}
+        self.assertEqual(sub["usb4-pcie-tunnel-0/pcie@1c50000000"]["level"], "skip")
+        self.assertEqual(sub["pcie@1cb0000000"]["level"], "warn")
+        # Once a tunnel comes up and binds, normal bound/pass reporting applies.
+        platform_dev(self.root, "1c50000000.pcie", "usb4-pcie-tunnel-0/pcie@1c50000000", "pcie-apple")
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["usb4-pcie-tunnel-0/pcie@1c50000000"]["state"]["level"], "ok")
+
     def test_check_and_expect(self):
         m = Machine()
         res = check.run(m, api=False)
