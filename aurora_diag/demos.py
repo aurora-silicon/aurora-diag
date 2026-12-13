@@ -651,7 +651,18 @@ def classify_parse(text):
 def speaker_probe():
     from . import audio
     rs = audio.speaker_protection()
-    svc = next((r["value"] for r in rs if r["id"] == "speaker.speakerguardd.service"), None)
+    by = {r["id"]: r["value"] for r in rs}
+    v2 = by.get("speaker.speakerguardd-v2.service")
+    if v2 == "active":
+        graph = by.get("speaker.speakerguardd-v2.graph.result")
+        if graph is not None:
+            return "ok", "speakerguardd v2 active, graph %s (read only, nothing plays)" % graph
+        if by.get("speaker.speakerguardd-v2.graph") == "unreadable (needs root)":
+            return "warn", "speakerguardd v2 active but its state is unreadable (run as root)"
+        return "ok", "speakerguardd v2 active (read only, nothing plays)"
+    if v2 == "failed":
+        return "absent", "speakerguardd v2 failed on this machine"
+    svc = by.get("speaker.speakerguardd.service")
     if any(r["attr"] == "t_coil_C" for r in rs):
         return "ok", "speakerguardd %s, live model readable (read only, nothing plays)" % svc
     if svc == "active":
