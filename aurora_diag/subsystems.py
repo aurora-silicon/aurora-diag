@@ -245,11 +245,24 @@ def subsystems():
     return out
 
 
+def _is_ondemand_usb4_tunnel(node):
+    """DT children under usb4-pcie-tunnel-* containers (which carry no
+    compatible and are not populated at boot) are instantiated on demand
+    by the Thunderbolt/USB4 driver when a PCIe tunnel is established."""
+    parts = (node or "").split("/")
+    if len(parts) < 2 or not parts[-2].startswith("usb4-pcie-tunnel-"):
+        return False
+    parent_dt = DT_BASE + "/" + "/".join(parts[:-1])
+    return not sysfs.exists(parent_dt + "/compatible")
+
+
 def _state(rec):
     """ok / warn / fail / off, and why."""
     if rec["dt_status"] not in ("okay", "ok"):
         return {"level": "off", "why": "disabled in the device tree (%s)" % rec["dt_status"]}
     if "device" not in rec:
+        if _is_ondemand_usb4_tunnel(rec.get("node")):
+            return {"level": "off", "why": "USB4 PCIe tunnel inactive (populated on demand)"}
         return {"level": "warn", "why": "no Linux device for this node (no driver matches its compatible)"}
     if not rec.get("driver"):
         return {"level": "fail", "why": "not bound%s" % ((": " + rec["deferred"]) if rec.get("deferred") else "")}
