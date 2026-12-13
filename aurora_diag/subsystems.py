@@ -153,12 +153,24 @@ def dmesg(levels="emerg,alert,crit,err"):
     return lines
 
 
-def _last(lines, needles):
+BENIGN_PROBLEMS = [
+    re.compile(r"apple-dcp\b.*AFK\[ep:\d+\]: unable to match service \S+ on channel \d+"),
+]
+
+
+def _is_benign_problem(line):
+    return any(rx.search(line) for rx in BENIGN_PROBLEMS)
+
+
+def _last(lines, needles, ignore_benign=False):
     if not lines:
         return None
     for line in reversed(lines):
         if any(n in line for n in needles if n):
-            return clean(line)
+            cleaned = clean(line)
+            if ignore_benign and _is_benign_problem(cleaned):
+                continue
+            return cleaned
     return None
 
 
@@ -236,7 +248,7 @@ def subsystems():
             rec["class_devices"] = ["%s/%s" % (c, n) for c, n, _ in kids]
             rec["class_device_ids"] = identity.collect(classes, dev)
             rec["dev_nodes"] = sorted({dn for _, _, dn in kids if dn})
-            rec["last_problem"] = _last(errs, [dname])
+            rec["last_problem"] = _last(errs, [dname], ignore_benign=True)
             rec["last_warning"] = _last(warns, [dname])
             rec["firmware_log"] = _firmware_line(allmsg, dname)
         rec["state"] = _state(rec)
