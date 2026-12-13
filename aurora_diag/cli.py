@@ -797,7 +797,10 @@ def cmd_irq_watch(args, m):
 def cmd_gate(args, m):
     from . import gates
     sub = args.gate_cmd or "all"
-    if sub == "session":
+    if sub == "flatpak":
+        from .flatpak_gate import gate_flatpak
+        doc = gate_flatpak(m, args.ref)
+    elif sub == "session":
         from .session_gate import gate_session
         doc = gate_session(m, args.kind, args.pid)
     elif sub in ("platform", "shipping"):
@@ -998,8 +1001,10 @@ def parser():
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
     x.add_argument("--out", help="report path without extension (default: ~user/aurora-dj-check-<time>)")
 
-    g = sub.add_parser("gate", help="shipping validation gates (shipping, session, platform, gpu-scale, video, power, display, all); exit 0/1/2")
+    g = sub.add_parser("gate", help="shipping validation gates (shipping, flatpak, session, platform, gpu-scale, video, power, display, all); exit 0/1/2")
     gs = g.add_subparsers(dest="gate_cmd")
+    x = gs.add_parser("flatpak", help="check the renderer in an installed Flatpak sandbox")
+    x.add_argument("ref", help="app ID or org.freedesktop.Platform//branch")
     x = gs.add_parser("session", help="check the desktop user's running app without collecting its command line")
     x.add_argument("kind", choices=("browser", "steam", "proton"))
     x.add_argument("--pid", type=int, required=True, help="application PID owned by the desktop user")

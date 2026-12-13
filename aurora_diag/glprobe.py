@@ -267,11 +267,32 @@ class Probe:
 
 
 def main():
-    platforms = sys.argv[1:] or ["surfaceless", "gbm"]
+    flatpak = sys.argv[1:] == ["--flatpak"]
+    platforms = ["surfaceless"] if flatpak else (sys.argv[1:] or ["surfaceless", "gbm"])
     errors = {}
     for p in platforms:
         try:
+            if flatpak:
+                # A surfaceless EGL context can succeed via the absolute vendor
+                # manifest even while an app loading GBM or GLX by SONAME fails.
+                libraries = {}
+                for key, name in (("egl", "libEGL_mesa.so.0"), ("gbm", "libgbm.so.1"),
+                                  ("glx", "libGLX_mesa.so.0")):
+                    try:
+                        libraries[key] = ctypes.CDLL(name)
+                    except OSError:
+                        pass
             out = Probe().run(p)
+            if flatpak:
+                # Inspect our own mappings only. Never report paths or app data.
+                with open("/proc/self/maps", encoding="utf-8", errors="replace") as maps:
+                    paths = [line.split()[-1] for line in maps]
+                base = "/usr/lib/aarch64-linux-gnu/GL/aurora/lib/"
+                for key, prefix in (("egl", "libEGL_mesa.so"), ("gbm", "libgbm.so"),
+                                    ("glx", "libGLX_mesa.so"), ("gallium", "libgallium")):
+                    mapped = [path for path in paths if os.path.basename(path).startswith(prefix)]
+                    loaded = key == "gallium" or key in libraries
+                    out["aurora_" + key] = loaded and bool(mapped) and all(path.startswith(base) for path in mapped)
             out["errors"] = errors
             print(json.dumps(out))
             return 0
