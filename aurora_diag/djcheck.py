@@ -335,22 +335,41 @@ class Check:
         else:
             self.row(g, label, WARN, "%s (%s; legacy speaker protection — "
                      "the published default is speakerguardd v2)" % (owner, st[owner].get("SubState")))
+        owner_log = ""
         if owner:
             r = st[owner].get("NRestarts", "?")
             self.row(g, "%s restarts this boot" % owner.replace(".service", ""), PASS if r == "0" else FAIL, r)
-            j = out(["journalctl", "-b", "-u", owner, "--no-pager", "-o", "short-monotonic"], 60)
-            errs = [line for line in j.splitlines() if DAEMON_ERRORS.search(line)]
+            owner_log = out(["journalctl", "-b", "-u", owner, "--no-pager", "-o", "short-monotonic"], 60)
+            errs = [line for line in owner_log.splitlines() if DAEMON_ERRORS.search(line)]
             self.row(g, "no ENOMEM / panic / hw_params error", PASS if not errs else FAIL,
                      "0 lines" if not errs else "%d lines, first: %s" % (len(errs), errs[0][-160:]))
+        v2_idle_ready = False
+        if owner == V2 and st[V2].get("ActiveState") == "active":
+            state_lines = [
+                line for line in owner_log.splitlines()
+                if re.search(r"protection (ready:|granted|revoked|withdrawn)|not granting:|lease lapsed", line)
+            ]
+            if state_lines and "protection ready: every check holds" in state_lines[-1]:
+                v2_idle_ready = True
         status = read("/proc/asound/card%d/pcm%dc/sub0/status" % (s["card"], s["dev"])) or "unreadable"
         first = status.splitlines()[0] if status else "?"
-        self.row(g, "sense PCM open", PASS if first.startswith("state: RUNNING") else FAIL, first)
+        if first.startswith("state: RUNNING"):
+            self.row(g, "sense PCM open", PASS, first)
+        elif v2_idle_ready and first == "closed":
+            self.row(g, "sense PCM open", PASS, "closed (idle; speakerguardd v2 opens sense PCM on playback)")
+        else:
+            self.row(g, "sense PCM open", FAIL, first)
         k = out(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"], 60)
         lines = [line for line in k.splitlines() if re.search(r"Speaker volumes (un)?locked|Speaker protection (granted|withdrawn|revoked)", line)]
         last = lines[-1] if lines else ""
         if owner == V2:
-            ok = "protection granted" in last
-            self.row(g, "speakers unlocked (v2 lease)", PASS if ok else FAIL, last.split(": ", 1)[-1] or "no lease line")
+            if "protection granted" in last:
+                self.row(g, "speakers unlocked (v2 lease)", PASS, last.split(": ", 1)[-1])
+            elif v2_idle_ready and (not last or "released by the owner" in last):
+                detail = last.split(": ", 1)[-1] if last else "ready"
+                self.row(g, "speakers unlocked (v2 lease)", PASS, "%s (idle; granted on playback)" % detail)
+            else:
+                self.row(g, "speakers unlocked (v2 lease)", FAIL, last.split(": ", 1)[-1] or "no lease line")
         else:
             ok = "Speaker volumes unlocked" in last
             self.row(g, "speaker unlock on", PASS if ok else FAIL,

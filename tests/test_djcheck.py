@@ -227,7 +227,7 @@ class OneLiner(unittest.TestCase):
 class SpeakerOwnerVerdict(unittest.TestCase):
     """speakerguardd v2 is the published default; legacy daemons warn."""
 
-    def _run_group_a(self, unit_states, kmsg):
+    def _run_group_a(self, unit_states, kmsg, owner_log="", pcm_status="state: RUNNING\n"):
         from unittest import mock
         checker = djcheck.Check("tester", lambda s: s, "rpm")
         checker.sense_pcm = lambda: {"id": "AppleJ316", "card": 0, "dev": 2, "pcm": "hw:0,2",
@@ -242,11 +242,13 @@ class SpeakerOwnerVerdict(unittest.TestCase):
         def fake_out(cmd, timeout=15):
             if cmd[0] == "journalctl" and "-k" in cmd:
                 return kmsg
+            if cmd[0] == "journalctl" and "-u" in cmd:
+                return owner_log
             return ""
 
         def fake_read(path, binary=False):
             if path.endswith("/status"):
-                return "state: RUNNING\n"
+                return pcm_status
             return None
 
         with mock.patch.object(djcheck, "unit_state", side_effect=fake_unit_state), \
@@ -262,6 +264,46 @@ class SpeakerOwnerVerdict(unittest.TestCase):
         )
         self.assertEqual(rows["protection daemon active"][0], djcheck.PASS)
         self.assertIn(djcheck.V2, rows["protection daemon active"][1])
+        self.assertEqual(rows["sense PCM open"][0], djcheck.PASS)
+        self.assertEqual(rows["speakers unlocked (v2 lease)"][0], djcheck.PASS)
+
+    def test_v2_idle_ready_passes(self):
+        rows = self._run_group_a(
+            {djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"}},
+            "snd-soc-macaudio sound: Speaker protection withdrawn: released by the owner",
+            owner_log=(
+                "[   12.0] speakerguardd: protection granted\n"
+                "[   18.0] speakerguardd: nothing plays: protection released, granted again when a stream starts\n"
+                "[   18.0] speakerguardd: protection ready: every check holds; the protect stage idles until a stream starts\n"
+            ),
+            pcm_status="closed\n",
+        )
+        self.assertEqual(rows["sense PCM open"][0], djcheck.PASS)
+        self.assertIn("idle", rows["sense PCM open"][1])
+        self.assertEqual(rows["speakers unlocked (v2 lease)"][0], djcheck.PASS)
+        self.assertIn("idle", rows["speakers unlocked (v2 lease)"][1])
+
+    def test_v2_revoked_still_fails(self):
+        rows = self._run_group_a(
+            {djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"}},
+            "snd-soc-macaudio sound: Speaker protection revoked: heartbeat missed",
+            owner_log="[   18.0] speakerguardd: protection ready: every check holds; the protect stage idles until a stream starts\n",
+            pcm_status="closed\n",
+        )
+        self.assertEqual(rows["speakers unlocked (v2 lease)"][0], djcheck.FAIL)
+
+    def test_v2_not_granting_still_fails(self):
+        rows = self._run_group_a(
+            {djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"}},
+            "snd-soc-macaudio sound: Speaker protection withdrawn: released by the owner",
+            owner_log=(
+                "[   12.0] speakerguardd: protection ready: every check holds; the protect stage idles until a stream starts\n"
+                "[   20.0] speakerguardd: not granting: wiring mismatch\n"
+            ),
+            pcm_status="closed\n",
+        )
+        self.assertEqual(rows["sense PCM open"][0], djcheck.FAIL)
+        self.assertEqual(rows["speakers unlocked (v2 lease)"][0], djcheck.FAIL)
 
     def test_legacy_speakersafetyd_warns(self):
         rows = self._run_group_a(
