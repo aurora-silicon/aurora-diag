@@ -427,7 +427,8 @@ class DemoScreen(Screen):
                 self.sample_whitepoint()
         elif self.dname == "speakers":
             sec = self.app.section("audio") if self.app.capture else sections.audio_section()
-            tb = next((t for t in (sec or {}).get("tables", []) if t["title"].startswith("Speakers")), None)
+            tb = (next((t for t in (sec or {}).get("tables", []) if t["title"].startswith("Speakers")), None)
+                  or next((t for t in (sec or {}).get("tables", []) if t["title"] == "Protection state"), None))
             t = self.query_one("#dm-table", DataTable)
             if tb:
                 set_columns(t, tb["columns"])
