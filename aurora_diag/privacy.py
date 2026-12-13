@@ -33,7 +33,7 @@ class Redactor:
         self.words = []
         self.uuids = uuids
         for h in hosts:
-            if h and h not in ("localhost", "fedora", "archlinux", "nixos"):
+            if h and h.lower() not in ("localhost", "fedora", "archlinux", "nixos", "aurora"):
                 self.words.append((h, "<host>"))
         for n in names:
             if n and len(n) >= 2 and n not in ("root", "gdm", "sddm", "nobody"):

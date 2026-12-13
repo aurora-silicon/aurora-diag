@@ -47,6 +47,13 @@ Reading needs no privileges, though root sees more (debugfs, dmesg, speakerguard
 
 The rows come from the same probes as `show` and the dashboard. `--json` prints one document ([docs/SCHEMA.md](docs/SCHEMA.md)); the exit code is 2 when a block is broken or a service failed, 1 when one is partial.
 
+Nothing is uploaded automatically. To optionally share a redacted device qualification snapshot with Aurora Silicon's telemetry collector (`https://telemetry.aurorasilicon.org`), inspect the envelope first or pass `--upload`:
+
+    aurora-diag status --upload-dry-run
+    aurora-diag status --upload
+
+Before uploading, personal identifiers (hostnames, usernames, home paths, serials, Wi-Fi names, MAC/IP addresses and UUIDs) are redacted via `privacy.for_report()`, and `--upload` prompts `[y/N]` unless `--yes` is passed.
+
 ## Bug reports
 
 `aurora-diag report` collects the machine, kernel, firmware, GPU, Mesa, Vulkan, GL, sensors, fans, bound drivers and the last kernel errors into one JSON and one text file. Before anything is printed or written it takes out the host name, login and real names, home paths, MAC and IP addresses, the serial number, Wi-Fi network names and UUIDs. Files are named after the board (`aurora-diag-report-apple-j413-<time>`) and are readable only by their owner. Read the text file before you attach it; `--no-redact` keeps everything for local use.

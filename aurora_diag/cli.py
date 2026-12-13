@@ -441,10 +441,26 @@ def cmd_status(args, m):
     from . import status
     doc = status.build(m, api=not args.no_api)
     log.event("status", counts=doc["counts"], fleet=doc["software"]["kernel"].get("fleet"), elapsed_s=doc["elapsed_s"])
+    if getattr(args, "upload_dry_run", False):
+        from . import telemetry
+        try:
+            event = telemetry.submit_status(doc, url=args.upload_url, dry_run=True)
+        except (ValueError, RuntimeError) as e:
+            print("aurora-diag: %s" % e, file=sys.stderr)
+            return 2
+        print(json.dumps(event, indent=2, ensure_ascii=False, default=str))
+        return 0
     if args.json:
         print(json.dumps(doc, default=str))
     else:
         sys.stdout.write(status.text(doc))
+    if getattr(args, "upload", False):
+        from . import telemetry
+        try:
+            telemetry.submit_status(doc, url=args.upload_url, yes=bool(args.yes))
+        except (ValueError, RuntimeError) as e:
+            print("aurora-diag: %s" % e, file=sys.stderr)
+            return 2
     return status.exit_code(doc)
 
 
@@ -927,6 +943,14 @@ def parser():
                    help="keep host and user names, MAC/IP addresses, serial, Wi-Fi names and UUIDs (local use only)")
     x = sub.add_parser("status", help="what works: kernel, fleet, boot chain, firmware, each block reported vs working, GPU APIs, services")
     x.add_argument("--no-api", action="store_true", help="skip Vulkan and GL")
+    x.add_argument("--upload", action="store_true",
+                   help="optionally upload redacted device qualification status to Aurora Silicon telemetry (prompts unless --yes)")
+    x.add_argument("--upload-dry-run", action="store_true",
+                   help="print the redacted telemetry upload envelope without sending any network request")
+    x.add_argument("--upload-url", metavar="URL",
+                   help="override the telemetry ingest URL (default: https://telemetry.aurorasilicon.org/v1/events)")
+    x.add_argument("--yes", action="store_true",
+                   help="skip interactive confirmation when --upload is passed")
     x = sub.add_parser("gpu", help="GPU: DRM devices, driver stats, clients, Mesa, Vulkan, GL")
     x.add_argument("--no-api", action="store_true", help="skip Vulkan and GL")
     x = sub.add_parser("check", help="pass/warn/fail per subsystem, service and probe; exit 0/1/2")
