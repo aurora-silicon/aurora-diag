@@ -217,7 +217,7 @@ def _kernel():
 
 
 class Mismatch(ValueError):
-    """Fixed diagnostic suitable for inclusion in the public output."""
+    """Public diagnostic containing only fixed text and validated values."""
 
 
 def _compare(path, mode, now, reconnect=None):
@@ -238,10 +238,22 @@ def _compare(path, mode, now, reconnect=None):
         raise Mismatch("boot changed or unknown")
 
     def products(devices):
-        return sorted(d["product"] for d in devices.values())
+        counts = Counter()
+        for device in devices.values():
+            product = device["product"]
+            if not isinstance(product, str) or not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", product):
+                raise Mismatch("invalid USB product ID")
+            counts[product] += 1
+        return counts
 
-    if products(old["usb"]) != products(now["usb"]):
-        raise Mismatch("USB inventory changed")
+    previous, current = products(old["usb"]), products(now["usb"])
+    if previous != current:
+        changes = []
+        for label, delta in (("removed", previous - current), ("added", current - previous)):
+            if delta:
+                ids = [p if n == 1 else "%dx %s" % (n, p) for p, n in sorted(delta.items())]
+                changes.append("%s: %s" % (label, ", ".join(ids)))
+        raise Mismatch("USB inventory changed (%s)" % "; ".join(changes))
     if sorted(o["spec"] for o in old["outputs"]) != sorted(o["spec"] for o in now["outputs"]):
         raise Mismatch("display routes or modes changed")
     if old["power"]["bound"] != now["power"]["bound"] or old["input"] != now["input"]:

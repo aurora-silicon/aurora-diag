@@ -39,12 +39,13 @@ class PlatformTests(GateTestBase):
             _w(self.root, "/sys/bus/usb/devices/1-2/" + key, value)
         self.specs = ["dcp:DP:3840x2160@120"] * 2 + ["nvidia:HDMI:3840x2160@240"]
 
-    def gate(self):
+    def gate(self, before=None, kernel=None):
         radios = dict(hci=True, powered=True, wifi=True, linked=True)
         with mock.patch.object(gates, "_kms_connectors", return_value=self.kms), \
                 mock.patch.object(platform, "_radios", return_value=radios), \
-                mock.patch.object(platform, "_kernel", return_value={"first_dcp_s": 1}):
-            return platform.gate_platform(Machine(), self.specs, require_clpc=True, redactor=self._redactor())
+                mock.patch.object(platform, "_kernel", return_value=kernel or {"first_dcp_s": 1}):
+            return platform.gate_platform(Machine(), self.specs, require_clpc=True, before=before,
+                                          redactor=self._redactor())
 
     def test_independent_pipes_and_privacy(self):
         d = self.gate()
@@ -268,6 +269,47 @@ class PlatformTests(GateTestBase):
             bad[key].clear()
             with self.assertRaises(platform.Mismatch):
                 platform._compare(path, "deep", bad)
+
+    def test_resume_with_deep_usb_paths(self):
+        for port, addr in (("3-1.5.4.6", "5"), ("3-1.5.4.7", "6")):
+            for key, value in (("idVendor", "2109"), ("idProduct", "2122"), ("authorized", "1"), ("devnum", addr)):
+                _w(self.root, "/sys/bus/usb/devices/%s/%s" % (port, key), value)
+        path, now = self.baseline()
+        with mock.patch.object(platform, "_sleep", return_value=now["sleep"]):
+            result = self.gate(before=path, kernel=now["kernel"])
+            self.assertEqual(result["exit"], 0, result["checks"])
+            os.rename(sysfs.root("/sys/bus/usb/devices/3-1.5.4.6"),
+                      sysfs.root("/sys/bus/usb/devices/1-1.5.4.6"))
+            _w(self.root, "/sys/bus/usb/devices/1-1.5.4.6/devnum", "9")
+            result = self.gate(before=path, kernel=now["kernel"])
+            self.assertEqual(result["exit"], 0, result["checks"])
+
+    def test_resume_usb_changes(self):
+        for old, new, expected in (
+                (["1209:316d"], [], "removed: 1209:316d"),
+                ([], ["046d:c52b"], "added: 046d:c52b"),
+                (["2109:2122"] * 3 + ["1209:316d"], ["2109:2122", "046d:c52b"],
+                 "removed: 1209:316d, 2x 2109:2122; added: 046d:c52b")):
+            devices = {"1-%d" % i: {"product": p} for i, p in enumerate(old, 1)}
+            with self.subTest(expected=expected), mock.patch.object(platform, "_usb", return_value=devices):
+                path, now = self.baseline()
+                now["usb"] = {"2-%d" % i: {"product": p} for i, p in enumerate(new, 1)}
+                with self.assertRaises(platform.Mismatch) as error:
+                    platform._compare(path, "deep", now)
+                self.assertEqual(str(error.exception), "USB inventory changed (%s)" % expected)
+
+    def test_invalid_usb_product_is_not_published(self):
+        path, now = self.baseline()
+        with open(path) as stream:
+            doc = json.load(stream)
+        doc["details"]["usb"]["1-2"]["product"] = "1209:316d\nprivate text"
+        with open(path, "w") as stream:
+            json.dump(doc, stream)
+        with mock.patch.object(platform, "_sleep", return_value=now["sleep"]):
+            result = self.gate(before=path, kernel=now["kernel"])
+        self.assertEqual(result["exit"], 2)
+        self.assertEqual({c["name"]: c["reason"] for c in result["checks"]}["resume"], "invalid USB product ID")
+        self.assertNotIn("private text", json.dumps(result))
 
     def test_usb_reenumeration(self):
         path, now = self.baseline()
