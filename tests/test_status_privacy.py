@@ -32,6 +32,17 @@ class Fleet(unittest.TestCase):
 
 
 class Privacy(unittest.TestCase):
+    def test_usb_paths_are_not_ipv4_addresses(self):
+        red = privacy.Redactor(uuids=True)
+        paths = ("3-1.5.4.6", "3-1.5.4.7", "1-1.2.3.4", "10-1.2.3.4.5", "12-1.5.4.6.1", "3-1.5.4.6:1.0")
+        devices = {path: i for i, path in enumerate(paths)}
+        self.assertEqual(red.tree(devices), devices)
+        for path in paths:
+            self.assertEqual(red("usb " + path), "usb " + path)
+        self.assertEqual(red.tree(["10.0.0.252", "192.168.1.10", "127.0.0.1"]), ["<ip>", "<ip>", "127.0.0.1"])
+        self.assertEqual(red('ip=10.0.0.252 https://192.168.1.10/ "host-10.0.0.252" node1-192.168.1.10'),
+                         'ip=<ip> https://<ip>/ "host-<ip>" node1-<ip>')
+
     def test_report_tree_is_redacted(self):
         red = privacy.Redactor(["alice", "Alice"], ["alice-mba"], ["M24Q34P403"], ["Home Wi-Fi 5G"], uuids=True)
         rep = {"host": "alice-mba", "kernel": {"cmdline": "root=UUID=58d61ca5-eb6c-4c7c-aefe-e01e3339b333 rw quiet"},

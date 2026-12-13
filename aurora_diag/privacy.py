@@ -25,7 +25,10 @@ class Redactor:
     it also replaces UUIDs (root=UUID=..., partition and boot session ids)."""
 
     MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
-    IPV4 = re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b")
+    # Consume the whole USB bus-port path first. Otherwise even a check
+    # for a preceding bus number misses the tail of e.g. 10-1.2.3.4.5.
+    IPV4 = re.compile(r"\b(?P<usb>[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*){3,})\b|"
+                      r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b")
     IPV6 = re.compile(r"\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b")
     UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 
@@ -59,7 +62,7 @@ class Redactor:
         if self.uuids:
             text = self.UUID.sub("<uuid>", text)
         text = self.MAC.sub("<mac>", text)
-        text = self.IPV4.sub("<ip>", text)
+        text = self.IPV4.sub(lambda m: m["usb"] or "<ip>", text)
         text = self.IPV6.sub("<ip6>", text)
         return text
 
