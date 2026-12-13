@@ -154,6 +154,17 @@ class StatusAndAudio(Base):
         self.assertIn("fleet", text)
         self.assertIn(status.exit_code(doc), (0, 1, 2))
 
+    def test_kernel_package_pacman_prefers_vmlinuz_and_flattens(self):
+        from unittest import mock
+        with mock.patch("aurora_diag.status.os.path.isdir", return_value=True), \
+             mock.patch("aurora_diag.status.shutil.which", side_effect=lambda b: "/usr/bin/pacman" if b == "pacman" else None), \
+             mock.patch("aurora_diag.status._run", side_effect=lambda cmd: "linux-aurora" if cmd[-1].endswith("/vmlinuz") else "linux-aurora\nlinux-aurora-headers"):
+            self.assertEqual(status.kernel_package("7.3.0-1-57-ARCH"), "linux-aurora")
+        with mock.patch("aurora_diag.status.os.path.isdir", return_value=True), \
+             mock.patch("aurora_diag.status.shutil.which", side_effect=lambda b: "/usr/bin/pacman" if b == "pacman" else None), \
+             mock.patch("aurora_diag.status._run", side_effect=lambda cmd: None if cmd[-1].endswith("/vmlinuz") else "linux-aurora\nlinux-aurora-headers"):
+            self.assertEqual(status.kernel_package("7.3.0-1-57-ARCH"), "linux-aurora, linux-aurora-headers")
+
 
 if __name__ == "__main__":
     unittest.main()

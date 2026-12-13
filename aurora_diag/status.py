@@ -81,7 +81,10 @@ def kernel_package(release):
         if shutil.which("rpm"):
             return _run(["rpm", "-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}\\n", path + "/vmlinuz"]) or _run(["rpm", "-qf", path])
         if shutil.which("pacman"):
-            return _run(["pacman", "-Qo", "-q", path])
+            out = _run(["pacman", "-Qo", "-q", path + "/vmlinuz"]) or _run(["pacman", "-Qo", "-q", path])
+            if out:
+                return ", ".join(dict.fromkeys(l.strip() for l in out.splitlines() if l.strip()))
+            return None
     real = os.path.realpath("/run/booted-system/kernel") if os.path.exists("/run/booted-system/kernel") else None
     return real
 
