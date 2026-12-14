@@ -173,17 +173,21 @@ class Card:
         enums = (PropEnum * max(ne, 1))()
         p2 = Property(values_ptr=pv, enum_blob_ptr=ctypes.addressof(enums) if p.flags & (PROP_ENUM | PROP_BITMASK) else 0,
                       prop_id=pid, count_values=nv, count_enum_blobs=ne if p.flags & (PROP_ENUM | PROP_BITMASK) else 0)
+        populated = True
         try:
             self._ioctl(GETPROPERTY, p2)
         except OSError:
-            pass
+            populated = False
         ext = p.flags & PROP_EXTENDED_TYPE
         if p.flags & PROP_RANGE or ext == PROP_SIGNED_RANGE:
             info["type"] = "range"
-            info["range"] = [int(v) for v in list(vals)[:nv]]
+            info["range"] = [int(v) for v in list(vals)[:min(p2.count_values, nv)]] if populated else []
         elif p.flags & (PROP_ENUM | PROP_BITMASK):
             info["type"] = "enum" if p.flags & PROP_ENUM else "bitmask"
-            info["enum"] = {int(e.value): e.name.decode(errors="replace") for e in list(enums)[:ne]}
+            info["enum"] = (
+                {int(e.value): e.name.decode(errors="replace") for e in list(enums)[:min(p2.count_enum_blobs, ne)]}
+                if populated else {}
+            )
         elif p.flags & PROP_BLOB:
             info["type"] = "blob"
         elif ext == PROP_OBJECT:
@@ -197,9 +201,11 @@ class Card:
         if not bid:
             return None
         b = self._ioctl(GETPROPBLOB, Blob(blob_id=bid))
+        if b.length > 16 * 1024 * 1024:
+            raise OSError("DRM blob too large")
         data = (ctypes.c_uint8 * max(b.length, 1))()
-        self._ioctl(GETPROPBLOB, Blob(blob_id=bid, length=b.length, data=ctypes.addressof(data)))
-        return bytes(data)[:b.length]
+        b2 = self._ioctl(GETPROPBLOB, Blob(blob_id=bid, length=b.length, data=ctypes.addressof(data)))
+        return bytes(data)[:min(b2.length, b.length)]
 
     def _decode(self, pid, value):
         info = self.prop_info(pid)
@@ -349,23 +355,36 @@ def fdt_node_order():
     if len(data) < 40 or struct.unpack_from(">I", data, 0)[0] != 0xd00dfeed:
         return None
     off = struct.unpack_from(">I", data, 8)[0]
-    end = off + struct.unpack_from(">I", data, 36)[0]
+    size = struct.unpack_from(">I", data, 36)[0]
+    end = off + size
+    if off < 40 or (off & 3) or end > len(data):
+        return None
     pos, stack, out = off, [], []
     while pos + 4 <= end:
         tok = struct.unpack_from(">I", data, pos)[0]
         pos += 4
         if tok == 1:
-            z = data.index(b"\0", pos)
+            z = data.find(b"\0", pos, end)
+            if z < 0:
+                return None
             name = data[pos:z].decode("ascii", "replace")
             pos = (z + 4) & ~3
+            if pos > end:
+                return None
             stack.append(name)
             out.append("/" + "/".join(s for s in stack if s))
         elif tok == 2:
             if stack:
                 stack.pop()
         elif tok == 3:
+            if pos + 8 > end:
+                return None
             ln = struct.unpack_from(">I", data, pos)[0]
+            if pos + 8 + ln > end:
+                return None
             pos = (pos + 8 + ln + 3) & ~3
+            if pos > end:
+                return None
         elif tok == 4:
             continue
         elif tok == 9:
