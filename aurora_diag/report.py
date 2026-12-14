@@ -9,6 +9,7 @@ platform drivers are bound, and the kernel's recent errors and warnings.
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -232,14 +233,30 @@ def redact(rep, redactor=None):
     return out
 
 
+def _safe_name_part(value, default="unknown", drop_colons=False):
+    s = str(value or "")
+    if drop_colons:
+        s = s.replace(":", "")
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", s)
+    s = re.sub(r"\.{2,}", "-", s).strip(".-")
+    return s[:80] or default
+
+
 def write(rep, outdir):
     """Writes the JSON and text report (mode 0600). Files are named after
     the board, not the host, so the names carry nothing personal."""
     os.makedirs(outdir, exist_ok=True)
-    board = ((rep.get("machine") or {}).get("board") or "unknown").replace(",", "-").replace("/", "-")
-    stem = os.path.join(outdir, "aurora-diag-report-%s-%s" % (board, rep["generated"].replace(":", "")))
+    board = _safe_name_part((rep.get("machine") or {}).get("board"), default="unknown")
+    generated = _safe_name_part(rep.get("generated"), default="unknown", drop_colons=True)
+    stem = os.path.join(outdir, "aurora-diag-report-%s-%s" % (board, generated))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     for path, body in ((stem + ".json", json.dumps(rep, indent=1, default=str)), (stem + ".txt", text(rep))):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except Exception:
+            os.close(fd)
+            raise
         with os.fdopen(fd, "w") as f:
             f.write(body)
     return stem + ".json", stem + ".txt"

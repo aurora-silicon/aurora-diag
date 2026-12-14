@@ -186,11 +186,15 @@ def edid(blob):
     return out
 
 
+# VESA E-EDID allows 1 base block plus up to 255 128-byte extension blocks.
+MAX_EDID_BYTES = 256 * 128
+
+
 def edid_file(path):
     from . import sysfs
     try:
         with open(sysfs.root(path), "rb") as f:
-            return f.read()
+            return f.read(MAX_EDID_BYTES)
     except OSError:
         return None
 

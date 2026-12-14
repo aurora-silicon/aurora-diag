@@ -19,6 +19,7 @@ the three never disagree. Nothing here is per machine: a block the device
 tree does not have is simply absent.
 """
 
+import math
 import os
 import platform
 import re
@@ -99,6 +100,19 @@ def fleet_tag(release, package=None):
     return None
 
 
+def _uptime_s():
+    parts = (sysfs.read("/proc/uptime") or "").split()
+    if not parts:
+        return 0
+    try:
+        val = float(parts[0])
+    except ValueError:
+        return 0
+    if not math.isfinite(val) or val < 0:
+        return 0
+    return int(val)
+
+
 def software(machine, gpu_mesa=None):
     u = platform.uname()
     pkg = kernel_package(u.release)
@@ -113,7 +127,7 @@ def software(machine, gpu_mesa=None):
         "os_release": osr,
         "kernel": {"release": u.release, "build": u.version, "package": pkg, "fleet": fleet_tag(u.release, pkg),
                    "tainted": sysfs.read_int("/proc/sys/kernel/tainted"),
-                   "uptime_s": int(float((sysfs.read("/proc/uptime") or "0").split()[0]))},
+                   "uptime_s": _uptime_s()},
         "boot_chain": fw,
         "chosen": chosen,
         "mesa": gpu_mesa,
