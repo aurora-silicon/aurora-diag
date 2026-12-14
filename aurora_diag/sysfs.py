@@ -6,6 +6,7 @@ Reads never raise; they return None when a file is missing, unreadable or
 does not answer in time (some debugfs and SMC-backed files can block).
 """
 
+import math
 import os
 import stat
 import threading
@@ -84,9 +85,10 @@ def read_int(path):
         return int(v, 0)
     except ValueError:
         try:
-            return int(float(v))
+            f = float(v)
         except ValueError:
             return None
+        return int(f) if math.isfinite(f) else None
 
 
 def read_float(path):
@@ -94,9 +96,10 @@ def read_float(path):
     if v is None:
         return None
     try:
-        return float(v)
+        f = float(v)
     except ValueError:
         return None
+    return f if math.isfinite(f) else None
 
 
 def mode(path):
