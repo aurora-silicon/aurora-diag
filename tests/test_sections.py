@@ -108,6 +108,53 @@ class TestDecoders(unittest.TestCase):
         self.assertTrue(a["SupportsVariableRefreshRate"])
         self.assertIsNone(edid.dcp_dict(b"\x01\x02\x03\x04\x05\x06\x07\x08"))
 
+    def test_edid_cta_block_length_bounded_by_dtd_offset(self):
+        base = bytearray(make_edid()[:128])
+        base[126] = 1
+        ext = bytearray(128)
+        ext[0], ext[1], ext[2] = 0x02, 3, 7  # DTD starts at offset 7 (only 2 payload bytes at [5:7])
+        # Tag 3 (Vendor) claiming n=11 bytes, overrunning past end=7 into DTD bytes.
+        ext[4] = (3 << 5) | 11
+        ext[5:8] = b"\xd8\x5d\xc4"  # HDMI Forum OUI spanning across end=7
+        e = edid.edid(bytes(base + ext))
+        self.assertNotIn("vendor_blocks", e)
+
+    def test_edid_displayid_block_length_bounded_by_section_stop(self):
+        base = bytearray(make_edid()[:128])
+        base[126] = 1
+        ext = bytearray(128)
+        ext[0] = 0x70
+        # DisplayID section header inside ext[1:]: version=0x12, payload_len=5 -> stop=9.
+        # Block at sec[4] (tag 0x2b, length=6) needs 9 bytes (4+3+6=13 > stop=9).
+        sec = bytearray(127)
+        sec[0], sec[1] = 0x12, 5
+        sec[4], sec[5], sec[6] = 0x2b, 0, 6
+        sec[7:13] = bytes([0, 0, 48, 120, 0, 0])  # bogus adaptive-sync past stop
+        ext[1:] = sec
+        e = edid.edid(bytes(base + ext))
+        self.assertNotIn("adaptive_sync", e)
+
+    def test_dcp_dict_blob_is_json_serializable(self):
+        # Build a DCP dict: {"Raw": BLOB(4 bytes)}
+        def tag(size, typ):
+            return struct.pack("<I", (size & 0xffffff) | (typ << 24))
+        key = b"Raw\0"
+        blob = bytearray(struct.pack("<I", 0xd3))
+        blob += tag(1, 1)           # DICT with 1 pair
+        blob += tag(len(key), 9) + key
+        blob += tag(4, 10) + b"\xde\xad\xbe\xef"  # BLOB of 4 bytes
+        d = edid.dcp_dict(bytes(blob))
+        self.assertEqual(d, {"Raw": {"blob_bytes": 4}})
+        self.assertEqual(json.loads(json.dumps(d)), {"Raw": {"blob_bytes": 4}})
+
+    def test_display_attributes_tolerates_non_dict_nested_fields(self):
+        a = edid.display_attributes({
+            "ProductAttributes": "unexpected-string",
+            "Luminance": [1, 2, 3],
+            "MinimumRefreshRate": 60,
+        })
+        self.assertEqual(a["min_refresh_Hz"], 60)
+
     def test_fdt_order(self):
         # header (40 bytes) + struct block: / { dcp@2 {} dcp@1 { x = <1>; } }
         strings = b"x\0"
