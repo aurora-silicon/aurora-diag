@@ -253,8 +253,31 @@ def subsystems():
             rec["firmware_log"] = _firmware_line(allmsg, dname)
         rec["state"] = _state(rec)
         out.append(rec)
-    out.extend(pci_functions(classes, errs))
+    out.extend(pci_functions(classes, errs, defer))
     return out
+
+
+_CENTAURI_ALPHA = "pci106b,1902"
+_CENTAURI_T6050_DRIVER = "apple_centauri_t6050"
+_PCI_FN1 = re.compile(r"^([0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\.1$")
+
+
+def _centauri_t6050_sibling_owner(rec):
+    """On T6050, apple_centauri_t6050 binds PCI function 0 (0x1900/0x1901)
+    and owns function 1 (pci106b,1902)'s BAR0, IOMMU/DMA, PM domain, and
+    MSIs directly (drivers/net/wireless/apple/centauri/t6050/centauri_pci.c
+    never binds fn != 0). Report fn1 as managed when fn0 is bound to it
+    and fn1 is not deferred; non-T6050 Macs bind 0x1902 directly."""
+    if rec.get("deferred") or _CENTAURI_ALPHA not in (rec.get("compatible") or ()):
+        return None
+    m = _PCI_FN1.fullmatch(rec.get("device") or "")
+    if not m:
+        return None
+    sib = m.group(1) + ".0"
+    drv = sysfs.basename_of_link("/sys/bus/pci/devices/%s/driver" % sib)
+    if drv == _CENTAURI_T6050_DRIVER:
+        return drv, sib
+    return None
 
 
 def _is_ondemand_usb4_tunnel(node):
@@ -277,13 +300,19 @@ def _state(rec):
             return {"level": "off", "why": "USB4 PCIe tunnel inactive (populated on demand)"}
         return {"level": "warn", "why": "no Linux device for this node (no driver matches its compatible)"}
     if not rec.get("driver"):
+        owner = _centauri_t6050_sibling_owner(rec)
+        if owner:
+            drv, sib = owner
+            if rec.get("last_problem"):
+                return {"level": "warn", "why": "managed by %s on %s; kernel error: %s" % (drv, sib, rec["last_problem"][:160])}
+            return {"level": "ok", "why": "managed by %s on %s" % (drv, sib)}
         return {"level": "fail", "why": "not bound%s" % ((": " + rec["deferred"]) if rec.get("deferred") else "")}
     if rec.get("last_problem"):
         return {"level": "warn", "why": "bound to %s; kernel error: %s" % (rec["driver"], rec["last_problem"][:160])}
     return {"level": "ok", "why": "bound to %s" % rec["driver"]}
 
 
-def pci_functions(classes, errs):
+def pci_functions(classes, errs, defer=None):
     out = []
     base = "/sys/bus/pci/devices"
     for f in sysfs.listdir(base):
@@ -305,6 +334,8 @@ def pci_functions(classes, errs):
                "class_device_ids": identity.collect(classes, real),
                "dev_nodes": sorted({dn for _, _, dn in kids if dn}),
                "last_problem": _last(errs, [f, drv] if drv else [f])}
+        if not drv and defer and f in defer:
+            rec["deferred"] = defer[f]
         rec["state"] = _state(rec)
         out.append(rec)
     return out

@@ -48,6 +48,24 @@ def platform_dev(root, name, dt_rel, driver=None):
     return dev
 
 
+def pci_dev(root, bdf, vendor, device, cls="0x0d2000", dt_rel=None, driver=None):
+    dev = os.path.join(root, "sys/devices/pci0000:00", bdf)
+    os.makedirs(dev, exist_ok=True)
+    w(root, "/sys/devices/pci0000:00/%s/vendor" % bdf, vendor + "\n", 0o444)
+    w(root, "/sys/devices/pci0000:00/%s/device" % bdf, device + "\n", 0o444)
+    w(root, "/sys/devices/pci0000:00/%s/class" % bdf, cls + "\n", 0o444)
+    if dt_rel:
+        os.symlink(os.path.join(root, DT.lstrip("/"), dt_rel), os.path.join(dev, "of_node"))
+    bus = os.path.join(root, "sys/bus/pci/devices")
+    os.makedirs(bus, exist_ok=True)
+    os.symlink(dev, os.path.join(bus, bdf))
+    if driver:
+        dd = os.path.join(root, "sys/bus/pci/drivers", driver)
+        os.makedirs(dd, exist_ok=True)
+        os.symlink(dd, os.path.join(dev, "driver"))
+    return dev
+
+
 class TestSubsystems(Base):
     def setUp(self):
         super().setUp()
@@ -98,6 +116,63 @@ class TestSubsystems(Base):
         platform_dev(self.root, "1c50000000.pcie", "usb4-pcie-tunnel-0/pcie@1c50000000", "pcie-apple")
         by_node = {s["node"]: s for s in subsystems.subsystems()}
         self.assertEqual(by_node["usb4-pcie-tunnel-0/pcie@1c50000000"]["state"]["level"], "ok")
+
+    def test_centauri_t6050_fn1_sibling_owner(self):
+        wifi_dt = "pcie@1cb0000000/pci@0,0/wifi@0,1"
+        dt_node(self.root, "pcie@1cb0000000", "apple,t6050-pcie")
+        platform_dev(self.root, "1cb0000000.pcie", "pcie@1cb0000000", "pcie-apple")
+        dt_node(self.root, wifi_dt, "pci106b,1902")
+        pci_dev(self.root, "0000:01:00.0", "0x106b", "0x1900", cls="0xff0000", driver="apple_centauri_t6050")
+        pci_dev(self.root, "0000:01:00.1", "0x106b", "0x1902", cls="0x0d2000", dt_rel=wifi_dt)
+        # Unrelated fn1 with sibling fn0 bound to apple_centauri_t6050 must still fail.
+        pci_dev(self.root, "0000:01:00.3", "0x106b", "0x9999", cls="0x080000")
+        pci_dev(self.root, "0000:02:00.0", "0x106b", "0x1900", cls="0xff0000", driver="apple_centauri_t6050")
+        pci_dev(self.root, "0000:02:00.1", "0x106b", "0x9999", cls="0x080000")
+
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node[wifi_dt]["state"], {"level": "ok", "why": "managed by apple_centauri_t6050 on 0000:01:00.0"})
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"], {"level": "ok", "why": "managed by apple_centauri_t6050 on 0000:01:00.0"})
+        self.assertEqual(by_node["pci/0000:02:00.1"]["state"]["level"], "fail")
+
+        res = check.run(Machine(), api=False)
+        sub = {r.get("node"): r for r in res["checks"] if r["group"] == "subsys"}
+        self.assertEqual(sub[wifi_dt]["level"], "pass")
+        self.assertEqual(sub["pci/0000:01:00.1"]["level"], "pass")
+        self.assertEqual(sub["pci/0000:02:00.1"]["level"], "fail")
+
+        # Inverse: kernel error on fn1 while managed by fn0 surfaces as warn.
+        subsystems._dmesg_cache["emerg,alert,crit,err"] = ["0000:01:00.1: firmware trap"]
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"]["level"], "warn")
+        self.assertIn("managed by apple_centauri_t6050 on 0000:01:00.0; kernel error:", by_node["pci/0000:01:00.1"]["state"]["why"])
+        subsystems._dmesg_cache["emerg,alert,crit,err"] = []
+
+        # Inverse: deferred fn1 must still fail with deferral reason.
+        w(self.root, "/sys/kernel/debug/devices_deferred", "0000:01:00.1\twaiting for supplier\n", 0o444)
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"], {"level": "fail", "why": "not bound: waiting for supplier"})
+        os.unlink(os.path.join(self.root, "sys/kernel/debug/devices_deferred"))
+
+        # Inverse: sibling fn0 bound to another driver or unbound must fail fn1.
+        fn0_drv = os.path.join(self.root, "sys/devices/pci0000:00/0000:01:00.0/driver")
+        os.unlink(fn0_drv)
+        other_dd = os.path.join(self.root, "sys/bus/pci/drivers/other_drv")
+        os.makedirs(other_dd, exist_ok=True)
+        os.symlink(other_dd, fn0_drv)
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"]["level"], "fail")
+        os.unlink(fn0_drv)
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node[wifi_dt]["state"]["level"], "fail")
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"]["level"], "fail")
+
+        # Inverse: non-T6050 N1 where 0x1902 binds directly reports normal bound state.
+        fn1_dd = os.path.join(self.root, "sys/bus/pci/drivers/apple_centauri")
+        os.makedirs(fn1_dd, exist_ok=True)
+        os.symlink(fn1_dd, os.path.join(self.root, "sys/devices/pci0000:00/0000:01:00.1/driver"))
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node[wifi_dt]["state"], {"level": "ok", "why": "bound to apple_centauri"})
+        self.assertEqual(by_node["pci/0000:01:00.1"]["state"], {"level": "ok", "why": "bound to apple_centauri"})
 
     def test_check_and_expect(self):
         m = Machine()
