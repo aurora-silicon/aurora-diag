@@ -48,6 +48,8 @@ def _cta(ext, out):
     i = 4
     while i < end:
         tag, n = ext[i] >> 5, ext[i] & 0x1f
+        if i + 1 + n > end:
+            break
         p = ext[i + 1:i + 1 + n]
         if tag == 1:
             out["audio_formats"] = out.get("audio_formats", 0) + n // 3
@@ -64,7 +66,7 @@ def _cta(ext, out):
                     if vmin or vmax:
                         out["hdmi_vrr_Hz"] = [vmin, vmax]
                 if len(p) >= 8:
-                    out["hdmi_allm"] = bool(p[7] & 0x02) if len(p) > 7 else None
+                    out["hdmi_allm"] = bool(p[7] & 0x02)
             elif oui == 0x00001a:
                 out.setdefault("vendor_blocks", []).append("AMD FreeSync")
                 if len(p) >= 7:
@@ -107,6 +109,8 @@ def _displayid(sec, out):
     while i + 3 <= stop:
         tag, length = sec[i], sec[i + 2]
         if tag == 0 and length == 0:
+            break
+        if i + 3 + length > stop:
             break
         p = sec[i + 3:i + 3 + length]
         if tag == 0x2b:
@@ -234,7 +238,8 @@ class _P:
         if typ == STRING:
             return self.take(size).split(b"\0")[0].decode("utf-8", "replace")
         if typ == BLOB:
-            return {"blob_bytes": size, "_": self.take(size)[:0]}
+            self.take(size)
+            return {"blob_bytes": size}
         if typ == BOOL:
             return bool(size)
         raise ValueError("unknown type %d" % typ)
@@ -261,8 +266,10 @@ def display_attributes(d):
     """The useful part of DisplayAttributes, flattened."""
     if not isinstance(d, dict):
         return {}
-    pa = d.get("ProductAttributes") or {}
-    lum = d.get("Luminance") or {}
+    pa = d.get("ProductAttributes")
+    pa = pa if isinstance(pa, dict) else {}
+    lum = d.get("Luminance")
+    lum = lum if isinstance(lum, dict) else {}
     out = {}
     if pa.get("ProductName"):
         out["product_name"] = pa["ProductName"]
