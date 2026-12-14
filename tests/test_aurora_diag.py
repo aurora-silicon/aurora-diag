@@ -316,6 +316,57 @@ class TestFans(Base):
         self._wait(p)
         self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
 
+    def test_nonfinite_and_invalid_fan_limits_refused(self):
+        build(self.root)
+        m = Machine()
+        for bad_temp in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(control.Refused):
+                fans.set_fan(m, 1, 3000, max_temp=bad_temp, start_guard=False)
+        for bad_lease in (0, -5, float("nan"), float("inf")):
+            with self.assertRaises(control.Refused):
+                fans.set_fan(m, 1, 3000, lease=bad_lease, start_guard=False)
+        os.unlink(os.path.join(self.root, "sys/class/hwmon/hwmon2/fan1_min"))
+        with self.assertRaises(control.Refused):
+            fans.set_fan(m, 1, -100, start_guard=False)
+
+    def test_guard_malformed_and_nan_lease_fails_closed(self):
+        build(self.root)
+        m = Machine()
+        for payload in (
+            '{"deadline": NaN, "max_temp": NaN}',
+            '{"deadline": 1e30, "max_temp": NaN}',
+            '["not", "a", "dict"]',
+        ):
+            fans.set_fan(m, 1, 3000, lease=60, start_guard=False)
+            with open(fans._lease_path(), "w") as f:
+                f.write(payload)
+            p = self._guard()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                self.fail("guard did not fail closed for lease payload: %s" % payload)
+            self.assertEqual(p.returncode, 0, "guard crashed for lease payload: %s" % payload)
+            self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
+
+    def test_duplicate_die_sensor_names_not_masked(self):
+        build(self.root, die=96000)
+        z2 = "/sys/class/thermal/thermal_zone2"
+        w(self.root, z2 + "/type", "cpu-die-thermal\n", 0o444)
+        w(self.root, z2 + "/temp", "45000\n", 0o444)
+        h = "/sys/class/hwmon/hwmon2"
+        w(self.root, h + "/temp2_label", "CPU Die\n", 0o444)
+        w(self.root, h + "/temp2_input", "97000\n", 0o444)
+        w(self.root, h + "/temp3_label", "CPU Die\n", 0o444)
+        w(self.root, h + "/temp3_input", "40000\n", 0o444)
+        temps = fans.die_temps()
+        self.assertGreaterEqual(len(temps), 4)
+        _, hot = fans.hottest()
+        self.assertEqual(hot, 97.0)
+        with self.assertRaisesRegex(control.Refused, "limit"):
+            fans.set_fan(Machine(), 1, 3000, start_guard=False)
+
 
 if __name__ == "__main__":
     unittest.main()
