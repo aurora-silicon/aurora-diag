@@ -281,6 +281,33 @@ class TestDevice(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(self.root, "nested", "escaped.txt")))
             self.assertFalse(os.path.exists(os.path.join(self.root, "escaped.txt")))
 
+    def test_save_refuses_symlink_clobber_and_tightens_mode(self):
+        save_dir = os.path.join(self.root, "saved-symlink")
+        os.makedirs(save_dir)
+        victim = os.path.join(self.root, "victim.txt")
+        put(victim, "keep-me")
+        rec = paniclog.parse_record(record())
+        target = os.path.join(save_dir, "panic-%s.txt" % UUID)
+        os.symlink(victim, target)
+        with self.assertRaises(OSError):
+            paniclog.save(rec, save_dir)
+        self.assertEqual(get(victim), b"keep-me")
+
+        # Existing world-readable file must be tightened to 0600 on overwrite.
+        os.unlink(target)
+        put(target, "old")
+        os.chmod(target, 0o644)
+        paniclog.save(rec, save_dir)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+
+    def test_candidates_skips_malformed_sysfs_integers(self):
+        blk = os.path.join(self.root, "sys/block/nvme0n9")
+        os.makedirs(blk)
+        put(os.path.join(blk, "nsid"), "not-a-number\n")
+        put(os.path.join(blk, "size"), "also-bad\n")
+        self.ns("nvme0n3", 3, container(record()))
+        self.assertEqual([c["device"] for c in paniclog.candidates()], ["/dev/nvme0n3"])
+
 
 DMESG = ("[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x612f0240]\n"
          "[    0.000000] Linux version 7.3.0-test1 (builder@host) #1 SMP PREEMPT\n"

@@ -121,10 +121,76 @@ class TelemetryUploadTest(unittest.TestCase):
         )
 
     def test_rejects_non_https_remote_url(self):
-        with self.assertRaises(ValueError):
-            telemetry.validate_url("http://example.com/v1/events")
+        for bad in (
+            "http://example.com/v1/events",
+            "https://:443/v1/events",
+            "https://user:pass@telemetry.aurorasilicon.org/v1/events",
+            "https://telemetry.aurorasilicon.org/v1/events\r\nX-Test: 1",
+            "https://telemetry.aurorasilicon.org:99999/v1/events",
+            "https://telemetry.aurorasilicon.org:abc/v1/events",
+            "",
+        ):
+            with self.subTest(url=bad):
+                with self.assertRaises(ValueError):
+                    telemetry.validate_url(bad)
         telemetry.validate_url("https://telemetry.aurorasilicon.org/v1/events")
         telemetry.validate_url("http://127.0.0.1:8787/v1/events")
+        telemetry.validate_url("http://[::1]:8787/v1/events")
+
+    def test_post_event_enforces_payload_and_response_bounds(self):
+        mode = {"kind": "oversized"}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                kind = mode["kind"]
+                if kind == "oversized":
+                    body = b'{"ok":true,"pad":"' + (b"x" * (128 * 1024)) + b'"}'
+                elif kind == "invalid_json":
+                    body = b"not json"
+                elif kind == "non_object":
+                    body = b"[1,2,3]"
+                elif kind == "timeout":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "64")
+                    self.end_headers()
+                    import time
+                    time.sleep(0.4)
+                    return
+                else:
+                    body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{port}/v1/events"
+
+        with self.assertRaises(ValueError):
+            telemetry.post_event(url, b"x" * (telemetry.MAX_PAYLOAD_BYTES + 1))
+
+        for kind in ("oversized", "invalid_json", "non_object"):
+            mode["kind"] = kind
+            with self.subTest(kind=kind):
+                with self.assertRaises(RuntimeError):
+                    telemetry.post_event(url, b"{}", timeout=2.0)
+
+        mode["kind"] = "timeout"
+        with self.assertRaises(RuntimeError):
+            telemetry.post_event(url, b"{}", timeout=0.05)
 
     def test_cli_status_dry_run_refusal_and_mock_upload(self):
         received = []

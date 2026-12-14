@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import gzip
+import http.client
 import json
 import os
 import sys
@@ -21,6 +22,8 @@ from . import __version__, privacy
 
 DEFAULT_URL = "https://telemetry.aurorasilicon.org/v1/events"
 MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MiB uncompressed server limit
+MAX_RESPONSE_BYTES = 64 * 1024   # 64 KiB cap on server JSON reply
+MAX_ERROR_BYTES = 4096           # 4 KiB cap on HTTP error detail
 HTTP_TIMEOUT_S = 15.0
 
 
@@ -40,8 +43,18 @@ def default_url() -> str:
 
 
 def validate_url(url: str) -> str:
+    if not isinstance(url, str) or not url or any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in url
+    ):
+        raise ValueError(f"telemetry URL is invalid (got {url!r})")
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme == "https" and parsed.netloc:
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("telemetry URL must not embed credentials")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError(f"telemetry URL has invalid port (got {url!r})") from None
+    if parsed.scheme == "https" and parsed.hostname:
         return url
     if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
         return url
@@ -112,6 +125,10 @@ def build_status_event(doc: dict, redactor=None) -> tuple[dict, bytes]:
 
 def post_event(url: str, encoded_json: bytes, timeout: float = HTTP_TIMEOUT_S) -> dict:
     validate_url(url)
+    if len(encoded_json) > MAX_PAYLOAD_BYTES:
+        raise ValueError(
+            f"telemetry payload is {len(encoded_json)} bytes, exceeding {MAX_PAYLOAD_BYTES} bytes"
+        )
     compressed = gzip.compress(encoded_json)
     req = urllib.request.Request(
         url,
@@ -127,13 +144,35 @@ def post_event(url: str, encoded_json: bytes, timeout: float = HTTP_TIMEOUT_S) -
     opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
         with opener.open(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return json.loads(body) if body.strip() else {"ok": True}
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError(
+                    f"telemetry upload response exceeded {MAX_RESPONSE_BYTES} bytes"
+                )
+            body = raw.decode("utf-8", errors="replace")
+            if not body.strip():
+                return {"ok": True}
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"telemetry upload returned invalid JSON: {exc.msg}"
+                ) from None
+            if not isinstance(parsed, dict):
+                raise RuntimeError(
+                    "telemetry upload returned non-object JSON response"
+                )
+            return parsed
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
+        try:
+            detail = exc.read(MAX_ERROR_BYTES).decode("utf-8", errors="replace").strip()
+        except OSError:
+            detail = ""
         raise RuntimeError(f"telemetry upload HTTP {exc.code}: {detail}") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(f"telemetry upload network error: {exc.reason}") from None
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
+        raise RuntimeError(f"telemetry upload network error: {exc}") from None
 
 
 def confirm(prompt: str, err=None) -> bool:
