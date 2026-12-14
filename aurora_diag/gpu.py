@@ -17,6 +17,7 @@ import ctypes
 import fcntl
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -39,7 +40,10 @@ def _reading(id_, attr, value, unit=None, label=None, path=None, dev=None, writa
 
 def _num(v):
     try:
-        return int(v, 0) if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", v) else float(v)
+        if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", v):
+            return int(v, 0)
+        f = float(v)
+        return f if math.isfinite(f) else v
     except (TypeError, ValueError):
         return v
 
@@ -176,7 +180,8 @@ _busy = {}
 def utilisation(dev, stats):
     """Busy percentage from the driver's busy_ns counter over the time since
     the last call (or over a 200 ms window on the first call)."""
-    if "busy_ns" not in stats or not isinstance(stats["busy_ns"], int):
+    first = stats.get("busy_ns")
+    if isinstance(first, bool) or not isinstance(first, int):
         return None
     key = dev["path"]
     now = time.monotonic_ns()
@@ -184,10 +189,13 @@ def utilisation(dev, stats):
     if prev is None:
         time.sleep(0.2)
         again = _kv(sysfs.read(dev["path"] + "/agx_stats"))
-        prev = (now, stats["busy_ns"])
-        now, busy = time.monotonic_ns(), again.get("busy_ns", stats["busy_ns"])
+        prev = (now, first)
+        now = time.monotonic_ns()
+        busy = again.get("busy_ns", first)
+        if isinstance(busy, bool) or not isinstance(busy, int):
+            return None
     else:
-        busy = stats["busy_ns"]
+        busy = first
     _busy[key] = (now, busy)
     dt = now - prev[0]
     if dt <= 0:
@@ -399,7 +407,8 @@ def _env():
 
 def _run(cmd, env=None, cwd=None, timeout=TOOL_TIMEOUT):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=env, cwd=cwd)
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.SubprocessError) as e:
         return None, "", str(e)
@@ -492,11 +501,17 @@ def vulkan():
     return res
 
 
+def _as_dict(val):
+    return val if isinstance(val, dict) else {}
+
+
 def _profile_summary(prof):
-    cap = prof.get("capabilities", {}).get("device", {})
-    props = cap.get("properties", {})
-    core = props.get("VkPhysicalDeviceProperties", {})
-    feats = cap.get("features", {})
+    if not isinstance(prof, dict):
+        raise ValueError("malformed Vulkan profile JSON")
+    cap = _as_dict(_as_dict(prof.get("capabilities")).get("device"))
+    props = _as_dict(cap.get("properties"))
+    core = _as_dict(props.get("VkPhysicalDeviceProperties"))
+    feats = _as_dict(cap.get("features"))
     on, total = _count_features(feats)
     values = {}
     for struct in feats.values():
@@ -504,19 +519,23 @@ def _profile_summary(prof):
             for k, v in struct.items():
                 if isinstance(v, bool):
                     values[k] = values.get(k, False) or v
-    exts = cap.get("extensions", {})
-    v12 = props.get("VkPhysicalDeviceVulkan12Properties", {})
+    exts = _as_dict(cap.get("extensions"))
+    v12 = _as_dict(props.get("VkPhysicalDeviceVulkan12Properties"))
+    qfam = cap.get("queueFamiliesProperties")
+    if not isinstance(qfam, list):
+        qfam = []
+    formats = _as_dict(cap.get("formats"))
     out = {
         "extension_count": len(exts),
         "extensions": sorted(exts),
         "features_enabled": on,
         "features_total": total,
         "feature_structs": len(feats),
-        "core_features_disabled": sorted(k for k, v in feats.get("VkPhysicalDeviceFeatures", {}).items() if v is False),
-        "limits": core.get("limits", {}),
-        "sparse": core.get("sparseProperties", {}),
-        "queue_families": [q.get("VkQueueFamilyProperties", q) for q in cap.get("queueFamiliesProperties", [])],
-        "format_count": len(cap.get("formats", {})),
+        "core_features_disabled": sorted(k for k, v in _as_dict(feats.get("VkPhysicalDeviceFeatures")).items() if v is False),
+        "limits": _as_dict(core.get("limits")),
+        "sparse": _as_dict(core.get("sparseProperties")),
+        "queue_families": [q.get("VkQueueFamilyProperties", q) if isinstance(q, dict) else q for q in qfam],
+        "format_count": len(formats),
         "feature_values": values,
     }
     if v12:
@@ -525,7 +544,7 @@ def _profile_summary(prof):
             cv = "%s.%s.%s.%s" % (cv.get("major"), cv.get("minor"), cv.get("subminor"), cv.get("patch"))
         out["conformance"] = cv
     drm = props.get("VkPhysicalDeviceDrmPropertiesEXT")
-    if drm:
+    if isinstance(drm, dict) and drm:
         out["drm"] = drm
     return out
 
@@ -580,10 +599,14 @@ def mesa():
                     j = json.load(fh)
             except (OSError, ValueError):
                 continue
-            icd = j.get("ICD", {})
+            if not isinstance(j, dict):
+                continue
+            icd = j.get("ICD")
+            if not isinstance(icd, dict):
+                continue
             icds.append({"file": sysfs.unroot(f), "library": icd.get("library_path"), "api": icd.get("api_version")})
     pkgs = {}
-    owner_of = [i["library"] for i in icds if i.get("library", "").startswith("/")]
+    owner_of = [i["library"] for i in icds if isinstance(i.get("library"), str) and i["library"].startswith("/")]
     for lib in glob.glob("/usr/lib*/libEGL_mesa.so*")[:1] + glob.glob("/usr/lib*/dri/*_dri.so")[:1]:
         owner_of.append(lib)
     for lib in owner_of:

@@ -14,6 +14,7 @@ docs/COMPLIANCE.md says which rows are covered. A missing entry is a
 finding to look at, not proof of non-conformance.
 """
 
+import math
 import re
 
 # Features each Vulkan core version makes mandatory (cumulative).
@@ -58,14 +59,20 @@ GLES32_MIN = {"MAX_TEXTURE_SIZE": 2048, "MAX_3D_TEXTURE_SIZE": 256, "MAX_CUBE_MA
 
 
 def _ver(s):
-    m = re.match(r"(\d+)\.(\d+)", s or "")
+    if not isinstance(s, str):
+        return None
+    m = re.match(r"(\d+)\.(\d+)", s)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def vulkan_device(dev):
     """dev: one device dict from gpu.vulkan() (with feature_values)."""
+    if not isinstance(dev, dict):
+        dev = {}
     api = _ver(dev.get("apiVersion"))
-    feats = dev.get("feature_values") or {}
+    feats = dev.get("feature_values")
+    if not isinstance(feats, dict):
+        feats = {}
     want = []
     for v, names in sorted(REQUIRED_VK.items()):
         if api and v <= api:
@@ -78,7 +85,10 @@ def vulkan_device(dev):
 
 
 def gl_context(info, es=False):
-    v = info.get("version") or ""
+    if not isinstance(info, dict):
+        return {"claimed": "", "checked": 0, "missing": [], "note": "no minimums table for this version"}
+    v = info.get("version")
+    v = v if isinstance(v, str) else ""
     ver = _ver(re.sub(r"^OpenGL ES ", "", v))
     table = None
     if es and ver and ver >= (3, 2):
@@ -87,23 +97,32 @@ def gl_context(info, es=False):
         table, claim = GL46_MIN, "4.6"
     if table is None:
         return {"claimed": v, "checked": 0, "missing": [], "note": "no minimums table for this version"}
-    lim = info.get("limits", {})
+    lim = info.get("limits")
+    if not isinstance(lim, dict):
+        lim = {}
     missing = []
     for k, need in table.items():
         have = lim.get(k)
-        if have is None or have < need:
+        if (have is None or isinstance(have, bool) or not isinstance(have, (int, float))
+                or not math.isfinite(have) or have < need):
             missing.append("%s %s < %s" % (k, have, need))
     return {"claimed": claim, "checked": len(table), "missing": missing}
 
 
 def summary(vk, gl):
     out = {}
-    for d in (vk or {}).get("devices", []):
-        if "CPU" in (d.get("deviceType") or ""):
-            continue
-        out["vulkan:%s" % d.get("deviceName")] = vulkan_device(d)
-    for api, es in (("gl_core", False), ("gl_compat", False), ("gles", True)):
-        info = (gl or {}).get(api)
-        if info:
-            out["gl:%s" % api] = gl_context(info, es)
+    devices = vk.get("devices") if isinstance(vk, dict) else None
+    if isinstance(devices, list):
+        for d in devices:
+            if not isinstance(d, dict):
+                continue
+            dtype = d.get("deviceType")
+            if isinstance(dtype, str) and "CPU" in dtype:
+                continue
+            out["vulkan:%s" % d.get("deviceName")] = vulkan_device(d)
+    if isinstance(gl, dict):
+        for api, es in (("gl_core", False), ("gl_compat", False), ("gles", True)):
+            info = gl.get(api)
+            if isinstance(info, dict) and info:
+                out["gl:%s" % api] = gl_context(info, es)
     return out
