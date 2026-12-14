@@ -8,8 +8,9 @@ policy refuses every control that belongs to speaker protection (see
 SPEAKER_PROTECTED there).
 """
 
-import json
 import glob
+import json
+import math
 import os
 import re
 import shutil
@@ -28,7 +29,8 @@ def _systemctl_active(unit):
     if not shutil.which("systemctl"):
         return None
     try:
-        r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
+                           text=True, errors="replace", timeout=5)
         return r.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -68,7 +70,8 @@ def parse_speakerguardd_state(text):
             rec = {}
             for k, v in zip(header[f[0]], f[1:]):
                 try:
-                    rec[k] = float(v)
+                    fv = float(v)
+                    rec[k] = fv if math.isfinite(fv) else v
                 except ValueError:
                     rec[k] = v
             out["blocks"].setdefault(f[0], []).append(rec)
@@ -82,19 +85,34 @@ def parse_speakerguardd_state(text):
 
 def tail_jsonl(path, nbytes=65536):
     """The last complete JSON object of a growing JSON-lines file."""
+    if nbytes <= 0:
+        return None
     try:
         with open(sysfs.root(path), "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
-            f.seek(max(0, size - nbytes))
-            data = f.read()
+            start = max(0, size - nbytes)
+            if start > 0:
+                f.seek(start - 1)
+                data = f.read(nbytes + 1)
+            else:
+                f.seek(0)
+                data = f.read(nbytes)
     except OSError:
         return None
+    if start > 0:
+        if data.startswith(b"\n"):
+            data = data[1:]
+        else:
+            nl = data.find(b"\n")
+            data = data[nl + 1:] if nl != -1 else b""
     for line in reversed(data.splitlines()):
         try:
-            return json.loads(line)
+            obj = json.loads(line)
         except ValueError:
             continue
+        if isinstance(obj, dict):
+            return obj
     return None
 
 
@@ -162,14 +180,18 @@ def speaker_protection():
             for k in ("t", "gov", "armed", "guard"):
                 if k in last:
                     rd("speaker.speakerguardd.shadow.%s" % k, k, last[k], path=shadow)
-            for spk in last.get("spk", []):
-                n = str(spk.get("n", "?")).replace(" ", "_")
-                for k, v in spk.items():
-                    if k == "n":
+            spks = last.get("spk")
+            if isinstance(spks, list):
+                for spk in spks:
+                    if not isinstance(spk, dict):
                         continue
-                    rd("speaker.speakerguardd.shadow.%s.%s" % (n, k), k,
-                       v if not isinstance(v, list) else ",".join(str(x) for x in v), None,
-                       "shadow " + n, shadow)
+                    n = str(spk.get("n", "?")).replace(" ", "_")
+                    for k, v in spk.items():
+                        if k == "n":
+                            continue
+                        rd("speaker.speakerguardd.shadow.%s.%s" % (n, k), k,
+                           v if not isinstance(v, list) else ",".join(str(x) for x in v), None,
+                           "shadow " + n, shadow)
     # speakersafetyd keeps no live state file; its blackbox dumps show faults.
     bb = "/var/lib/speakersafetyd/blackbox"
     if sysfs.isdir(bb):
@@ -180,20 +202,22 @@ def speaker_protection():
 def alsa_controls():
     """ALSA cards and every control value (amixer, read only)."""
     out = []
-    cards = sysfs.read("/proc/asound/cards") or ""
     ids = {}
     for c in sysfs.listdir("/proc/asound"):
         if re.fullmatch(r"card\d+", c):
-            ids[c[4:]] = sysfs.read("/proc/asound/%s/id" % c)
-    for num, cid in sorted(ids.items()):
+            ids[c[4:]] = sysfs.read("/proc/asound/%s/id" % c) or c
+    for num, cid in sorted(ids.items(), key=lambda kv: int(kv[0])):
         out.append({"id": "alsa.%s.card" % cid, "cat": "audio", "dev": cid, "attr": "card",
                     "label": None, "value": num, "unit": None, "raw": num,
                     "path": "/proc/asound/card%s" % num, "writable": False})
         if not shutil.which("amixer"):
             continue
         try:
-            r = subprocess.run(["amixer", "-c", num, "contents"], capture_output=True, text=True, timeout=5)
+            r = subprocess.run(["amixer", "-c", num, "contents"], capture_output=True,
+                               text=True, errors="replace", timeout=5)
         except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode != 0:
             continue
         cur = None
         for line in r.stdout.splitlines():
@@ -208,6 +232,4 @@ def alsa_controls():
                             "value": val, "unit": None, "raw": val, "path": "alsa:%s:%s" % (num, cur["numid"]),
                             "writable": True})
                 cur = None
-    if not cards:
-        return out
     return out

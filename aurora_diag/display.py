@@ -12,6 +12,7 @@ connector and then reports whether the mode list actually changed, so the
 log says plainly whether it took effect live.
 """
 
+import math
 import os
 import re
 import shutil
@@ -76,6 +77,9 @@ def external_connectors():
 def reprobe(name):
     """Ask DRM to detect a connector again (writes 'detect' to its status;
     that clears any forced state rather than setting one)."""
+    if (not isinstance(name, str) or not re.fullmatch(r"card\d+-[^/\0]+", name)
+            or name not in sysfs.listdir("/sys/class/drm")):
+        raise control.Refused("no connector %s" % name)
     path = "/sys/class/drm/%s/status" % name
     if not sysfs.exists(path):
         raise control.Refused("no connector %s" % name)
@@ -121,12 +125,27 @@ def set_brightness(machine, value, allow_unknown=False):
     d = brightness_path()
     if not d:
         raise control.Refused("no backlight device")
-    mx = sysfs.read_int(d + "/max_brightness") or 0
-    v = str(value)
+    mx = sysfs.read_int(d + "/max_brightness")
+    if mx is None or mx <= 0:
+        raise control.Refused("invalid max_brightness for %s" % d)
+    if isinstance(value, bool):
+        raise control.Refused("invalid brightness value: %r" % (value,))
+    v = str(value).strip()
     if v.endswith("%"):
-        n = round(mx * float(v[:-1]) / 100.0)
+        try:
+            pct = float(v[:-1])
+        except ValueError:
+            raise control.Refused("invalid brightness value: %r" % (value,))
+        if not math.isfinite(pct):
+            raise control.Refused("invalid brightness value: %r" % (value,))
+        if not 0.0 <= pct <= 100.0:
+            raise control.Refused("brightness must be 0..100%%")
+        n = round(mx * pct / 100.0)
     else:
-        n = int(v)
+        try:
+            n = int(v)
+        except ValueError:
+            raise control.Refused("invalid brightness value: %r" % (value,))
     if not 0 <= n <= mx:
         raise control.Refused("brightness must be 0..%d" % mx)
     return control.apply_sysfs(d + "/brightness", n, machine, allow_unknown)
@@ -142,7 +161,11 @@ def _gdbus(*args):
         raise control.Refused("gdbus is not installed")
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         raise control.Refused("no session bus: run this as the desktop user inside their session")
-    r = subprocess.run(["gdbus", "call", "--session"] + MUTTER + list(args), capture_output=True, text=True, timeout=5)
+    try:
+        r = subprocess.run(["gdbus", "call", "--session"] + MUTTER + list(args),
+                           capture_output=True, text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise control.Refused("gdbus failed: %s" % e)
     if r.returncode != 0:
         raise control.Refused("gdbus failed: %s" % r.stderr.strip())
     return r.stdout.strip()
@@ -150,22 +173,35 @@ def _gdbus(*args):
 
 def power_save_get():
     out = _gdbus("--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode")
-    m = re.search(r"(-?\d+)", out)
+    m = re.search(r"<(?:(?:u?int(?:16|32|64)|byte)\s+)?(-?\d+)>", out)
+    if not m:
+        m = re.search(r"(?<![A-Za-z0-9_])(-?\d+)(?![A-Za-z0-9_])", out)
     return int(m.group(1)) if m else None
 
 
 def _restore_mutter(e):
+    raw = e.get("restore")
+    try:
+        if isinstance(raw, bool):
+            raise ValueError("bool")
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise control.Refused("invalid saved PowerSaveMode: %r" % (raw,))
+    if val not in (0, 1, 2, 3):
+        raise control.Refused("invalid saved PowerSaveMode: %r" % (raw,))
     _gdbus("--method", "org.freedesktop.DBus.Properties.Set", "org.gnome.Mutter.DisplayConfig",
-           "PowerSaveMode", "<int32 %s>" % e["restore"])
+           "PowerSaveMode", "<int32 %d>" % val)
 
 
 control.register_restorer("mutter", _restore_mutter)
 
 
 def power_save_set(mode):
-    if mode not in (0, 1, 2, 3):
+    if isinstance(mode, bool) or not isinstance(mode, int) or mode not in (0, 1, 2, 3):
         raise control.Refused("PowerSaveMode is 0 (on), 1 (standby), 2 (suspend) or 3 (off)")
     before = power_save_get()
+    if before is None or before not in (0, 1, 2, 3):
+        raise control.Refused("cannot read current PowerSaveMode, so a change could not be undone")
     _gdbus("--method", "org.freedesktop.DBus.Properties.Set", "org.gnome.Mutter.DisplayConfig",
            "PowerSaveMode", "<int32 %d>" % mode)
     control._record("mutter", "mutter:PowerSaveMode", str(before), str(mode))
