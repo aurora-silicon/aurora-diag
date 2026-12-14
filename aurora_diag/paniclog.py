@@ -209,19 +209,23 @@ def candidates():
     found = []
     for blk in sorted(glob.glob(sysfs.root("/sys/block/nvme*n*"))):
         name = os.path.basename(blk)
-        nsid = sysfs.read("/sys/block/%s/nsid" % name)
-        size = sysfs.read("/sys/block/%s/size" % name)
-        if nsid is None or size is None or nsid.strip() == "1":
+        nsid_raw = sysfs.read("/sys/block/%s/nsid" % name)
+        size_raw = sysfs.read("/sys/block/%s/size" % name)
+        if nsid_raw is None or size_raw is None:
             continue
-        nbytes = int(size) * 512
-        if not 0 < nbytes <= MAX_NAMESPACE:
+        try:
+            nsid = int(nsid_raw.strip())
+            nbytes = int(size_raw.strip()) * 512
+        except ValueError:
+            continue
+        if nsid == 1 or not 0 < nbytes <= MAX_NAMESPACE:
             continue
         if any(p.startswith(name + "p") for p in sysfs.listdir("/sys/block/%s" % name)):
             continue
         drv = os.path.basename(os.path.realpath(sysfs.root("/sys/block/%s/device/device/driver" % name)))
         if sysfs.exists("/sys/block/%s/device/device/driver" % name) and "apple" not in drv:
             continue
-        found.append({"device": "/dev/" + name, "nsid": int(nsid), "bytes": nbytes})
+        found.append({"device": "/dev/" + name, "nsid": nsid, "bytes": nbytes})
     return found
 
 
@@ -280,8 +284,10 @@ def save(rec, directory, raw=None):
 
     def put(name, data):
         path = os.path.join(directory, name)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)
             f.write(data)
         written.append(path)
 
