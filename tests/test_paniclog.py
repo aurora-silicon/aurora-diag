@@ -160,6 +160,19 @@ class TestNamespace(unittest.TestCase):
         r = paniclog.parse_record(record(text="panic(cpu 0 caller 0x0): x\n"))
         self.assertIsNone(r["time"])
 
+    def test_short_garbage_does_not_raise(self):
+        for buf in (b"x", b"PE", b"FUN"):
+            res = paniclog.parse(buf)
+            self.assertEqual(res["state"], "unknown")
+
+    def test_out_of_range_calendar_time_does_not_raise(self):
+        for ts in ("0xffffffffffffffff", "0x100000000000"):
+            text = "panic(cpu 0 caller 0x0): x\n  Calendar: %s 0x0\n" % ts
+            self.assertIsNone(paniclog.panic_time(text))
+            res = paniclog.parse(record(text=text))
+            self.assertEqual(res["state"], "record")
+            self.assertIsNone(res["records"][0]["time"])
+
 
 class TestDevice(unittest.TestCase):
     def setUp(self):
@@ -252,6 +265,21 @@ class TestDevice(unittest.TestCase):
             rc = cli.main(["--log", os.path.join(self.root, "log.jsonl"), "panic-log"])
         self.assertEqual(rc, 1)
         self.assertIn("no panic-log namespace", out.getvalue())
+
+    def test_save_sanitizes_untrusted_boot_session_uuid(self):
+        save_dir = os.path.join(self.root, "nested", "saved")
+        os.makedirs(os.path.join(save_dir, "panic-x"))
+        for bad_uuid in ("x/../../escaped", "../../escaped", "sub/dir", "a..b", ".hidden"):
+            rec = paniclog.parse_record(record())
+            rec["boot_session_uuid"] = bad_uuid
+            written = paniclog.save(rec, save_dir, raw=b"raw")
+            self.assertEqual(len(written), 3)
+            expected_tag = "crc-%08x" % rec["crc"]
+            for p in written:
+                self.assertEqual(os.path.dirname(os.path.realpath(p)), os.path.realpath(save_dir))
+                self.assertIn(expected_tag, os.path.basename(p))
+            self.assertFalse(os.path.exists(os.path.join(self.root, "nested", "escaped.txt")))
+            self.assertFalse(os.path.exists(os.path.join(self.root, "escaped.txt")))
 
 
 DMESG = ("[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x612f0240]\n"
