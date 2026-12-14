@@ -213,6 +213,65 @@ class TestPolicy(Base):
         self.assertIsNotNone(control.alsa_refusal("Left Tweeter Amp Gain Volume"))
         self.assertIsNotNone(control.alsa_refusal("Speaker Playback Mux"))
 
+    def test_safety_exclusions_resist_noncanonical_and_symlink_paths(self):
+        # Non-canonical paths must not bypass DENY_PARAMS or thermal trip guards.
+        self.refused("/sys//module/snd_soc_macaudio/parameters/please_blow_up_my_speakers")
+        self.refused("/sys/module/./snd_soc_macaudio/parameters/please_blow_up_my_speakers")
+        self.refused("/sys/module/spi_apple_qspi/parameters/./read_only", "N")
+        self.refused("/sys/module/macsmc_hwmon/../macsmc_hwmon/parameters/fan_control", "Y")
+        self.refused("/sys/class/thermal/thermal_zone1/./trip_point_1_temp", "130000")
+        self.refused("/sys//class/thermal/thermal_zone1/trip_point_1_temp", "130000")
+
+        # Symlinks to denied module parameters or critical trip points must be refused.
+        w(self.root, "/sys/class/backlight/apple-panel-bl/dummy", "1\n")
+        os.symlink(
+            os.path.join(self.root, "sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"),
+            os.path.join(self.root, "sys/class/backlight/apple-panel-bl/link_spk"),
+        )
+        os.symlink(
+            os.path.join(self.root, "sys/class/thermal/thermal_zone1/trip_point_1_temp"),
+            os.path.join(self.root, "sys/class/backlight/apple-panel-bl/link_crit"),
+        )
+        self.refused("/sys/class/backlight/apple-panel-bl/link_spk")
+        self.refused("/sys/class/backlight/apple-panel-bl/link_crit", "130000")
+
+        # Non-canonical and /sys/devices/... spellings for storage, NVRAM and MTD.
+        w(self.root, "/sys/devices/platform/soc/nvme/block/nvme0n1/ro", "0\n")
+        w(self.root, "/sys/devices/platform/soc/nvmem/nvmem0/nvmem", "0\n")
+        w(self.root, "/sys/devices/platform/soc/mtd/mtd0/flags", "0\n")
+        os.makedirs(os.path.join(self.root, "sys/class/block"), exist_ok=True)
+        os.symlink(
+            os.path.join(self.root, "sys/devices/platform/soc/nvme/block/nvme0n1"),
+            os.path.join(self.root, "sys/class/block/nvme0n1"),
+        )
+        self.refused("/sys//class/block/nvme0n1/ro", "1")
+        self.refused("/sys/devices/platform/soc/nvme/block/nvme0n1/ro", "1")
+        self.refused("/sys/devices/platform/soc/nvmem/nvmem0/nvmem", "1")
+        self.refused("/sys/devices/platform/soc/mtd/mtd0/flags", "1")
+        self.assertIsNotNone(control.refusal("/sys//bus/spi/devices/spi0.0/foo", self.m))
+        self.assertIsNotNone(control.refusal("/sys/class/backlight/apple-panel-bl/brightness\0", self.m))
+
+    def test_corrupt_journal_and_nonfinite_sysfs_reads(self):
+        # Non-list or non-dict JSON in journal.json must not crash record/restore.
+        os.makedirs(log.run_dir(), exist_ok=True)
+        jpath = os.path.join(log.run_dir(), "journal.json")
+        for bad in ("{}", "123", '["bad", null, {}]'):
+            with open(jpath, "w") as f:
+                f.write(bad)
+            self.assertEqual(control.journal_entries(), [])
+            bl = "/sys/class/backlight/apple-panel-bl/brightness"
+            control.apply_sysfs(bl, "15", self.m)
+            restored, failed = control.restore()
+            self.assertEqual(failed, [])
+            self.assertEqual(len(restored), 1)
+            self.assertEqual(sysfs.read(bl), "156")
+
+        # sysfs.read_int / read_float must never raise OverflowError or leak NaN/Inf.
+        for val in ("inf", "-inf", "nan"):
+            w(self.root, "/sys/class/hwmon/hwmon2/bad_num", val + "\n")
+            self.assertIsNone(sysfs.read_int("/sys/class/hwmon/hwmon2/bad_num"))
+            self.assertIsNone(sysfs.read_float("/sys/class/hwmon/hwmon2/bad_num"))
+
     def test_unknown_machine_is_read_only(self):
         with open(os.path.join(self.root, "proc/device-tree/compatible"), "wb") as f:
             f.write(b"vendor,board\0vendor,soc\0")
