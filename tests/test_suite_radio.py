@@ -38,7 +38,8 @@ class SuiteRadioTest(unittest.TestCase):
         _write(self.root, "/sys/class/rfkill/rfkill0/state", "1\n")
         _write(self.root, "/sys/class/net/wlp1s0f0/operstate", "up\n")
         _write(self.root, "/sys/class/net/wlp1s0f0/carrier", "1\n")
-        _symlink(self.root, "/sys/class/net/wlp1s0f0/phy80211", "/sys/class/ieee80211/phy0")
+        _write(self.root, "/sys/class/ieee80211/phy0/name", "phy0\n")
+        _symlink(self.root, "/sys/class/net/wlp1s0f0/phy80211", "../../ieee80211/phy0")
         _symlink(self.root, "/sys/class/net/wlp1s0f0/device/driver", "/sys/bus/pci/drivers/brcmfmac")
         _symlink(self.root, "/sys/class/bluetooth/hci0/device/driver", "/sys/bus/pci/drivers/hci_bcm4377")
 

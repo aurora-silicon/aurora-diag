@@ -32,7 +32,7 @@ def _wifi(timeout):
     ifaces = []
     for name in sysfs.listdir("/sys/class/net"):
         d = "/sys/class/net/" + name
-        if not (sysfs.exists(d + "/phy80211") or sysfs.isdir(d + "/wireless")):
+        if not (sysfs.exists(d + "/phy80211") or sysfs.basename_of_link(d + "/phy80211") or sysfs.isdir(d + "/wireless")):
             continue
         drv = sysfs.basename_of_link(d + "/device/driver")
         oper = sysfs.read(d + "/operstate")
