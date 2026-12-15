@@ -538,16 +538,22 @@ class Check:
     def journals(self, g):
         rc, o = run(["journalctl", "--list-boots", "--no-pager", "-o", "json"], 60)
         boots = []
+        total_boots = 0
         try:
             j = json.loads(o) if rc == 0 else []
-            boots = [(b.get("index"), b.get("boot_id")) for b in j]
+            if isinstance(j, list):
+                boots = [(b.get("index"), b.get("boot_id")) for b in j if isinstance(b, dict)]
+                total_boots = len(j)
+            else:
+                raise ValueError("unexpected JSON root")
         except ValueError:
             for line in out(["journalctl", "--list-boots", "--no-pager"], 60).splitlines():
                 f = line.split()
                 if len(f) >= 2 and re.match(r"^-?\d+$", f[0]):
                     boots.append((int(f[0]), f[1]))
+            total_boots = len(boots)
         boots = boots[-BOOTS:]
-        self.row(g, "boots in the journal", INFO, "%d listed, the last %d go into the report" % (len(j) if rc == 0 and isinstance(j, list) else len(boots), len(boots)))
+        self.row(g, "boots in the journal", INFO, "%d listed, the last %d go into the report" % (total_boots, len(boots)))
         units = []
         for u in ("speakersafetyd", "speakerguardd", "speakerguardd-v2*", "aurora-speakerguardd", "aurora-speaker-upgrade"):
             units += ["-u", u]

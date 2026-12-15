@@ -251,9 +251,9 @@ class SpeakerOwnerVerdict(unittest.TestCase):
                 return pcm_status
             return None
 
-        with mock.patch.object(djcheck, "unit_state", side_effect=fake_unit_state), \
-             mock.patch.object(djcheck, "out", side_effect=fake_out), \
-             mock.patch.object(djcheck, "read", side_effect=fake_read):
+        with unittest.mock.patch.object(djcheck, "unit_state", side_effect=fake_unit_state), \
+             unittest.mock.patch.object(djcheck, "out", side_effect=fake_out), \
+             unittest.mock.patch.object(djcheck, "read", side_effect=fake_read):
             checker.speaker_fix()
         return {r["check"]: (r["status"], r["detail"]) for r in checker.rows}
 
@@ -324,6 +324,35 @@ class SpeakerOwnerVerdict(unittest.TestCase):
         self.assertEqual(rows["protection daemon active"][0], djcheck.WARN)
         self.assertIn("multiple", rows["protection daemon active"][1])
 
+
+
+class TestJournalsFallback(unittest.TestCase):
+    def test_journals_malformed_json_falls_back_without_unbound_local(self):
+        c = djcheck.Check(None, lambda s: s, "rpm")
+        text_boots = (
+            " -2 11111111111111111111111111111111 Mon 2026-12-14 16:00:00 EST\n"
+            " -1 22222222222222222222222222222222 Mon 2026-12-14 17:00:00 EST\n"
+            "  0 33333333333333333333333333333333 Mon 2026-12-14 19:00:00 EST\n"
+        )
+
+        def fake_run(cmd, timeout=60, **kw):
+            if cmd[:4] == ["journalctl", "--list-boots", "--no-pager", "-o"]:
+                return 0, "Journal file ... is truncated, ignoring file.\n[]"
+            return 0, ""
+
+        def fake_out(cmd, timeout=60, **kw):
+            if cmd[:3] == ["journalctl", "--list-boots", "--no-pager"]:
+                return text_boots
+            return ""
+
+        with unittest.mock.patch.object(djcheck, "run", side_effect=fake_run), \
+             unittest.mock.patch.object(djcheck, "out", side_effect=fake_out):
+            c.journals("B speaker info")
+
+        rows = {r["check"]: (r["status"], r["detail"]) for r in c.rows}
+        self.assertIn("boots in the journal", rows)
+        self.assertEqual(rows["boots in the journal"][0], djcheck.INFO)
+        self.assertIn("3 listed", rows["boots in the journal"][1])
 
 if __name__ == "__main__":
     unittest.main()
