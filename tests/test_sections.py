@@ -231,6 +231,28 @@ class TestSections(Base):
         self.assertEqual(acc["level"], "ok")
         self.assertAlmostEqual(acc["values"]["in_accel_x_raw"], 9.80667, places=3)
 
+    def test_lid_angle_ignores_gyroscope_anglvel_channels(self):
+        # Gyroscope sorts before lid-angle sensor; in_anglvel_* must never shadow in_angl_raw.
+        gyro = "/sys/bus/iio/devices/iio:device0_gyro"
+        w(self.root, gyro + "/name", "aop-sensors-gyro\n")
+        w(self.root, gyro + "/in_anglvel_sampling_frequency", "100\n")
+        w(self.root, gyro + "/in_anglvel_x_raw", "8000\n")
+        w(self.root, gyro + "/in_anglvel_scale", "0.000000266316\n")
+        # Also verify ALS metadata attributes don't shadow illuminance/colortemp readings.
+        als = "/sys/bus/iio/devices/iio:device0"
+        w(self.root, als + "/in_illuminance_sampling_frequency", "50\n")
+        s = sections.sensors()
+        lid = next(i for i in s["items"] if i["key"] == "lid angle")
+        self.assertEqual(lid["level"], "ok")
+        self.assertIn("aop-sensors-las", lid["detail"])
+        self.assertNotIn("aop-sensors-gyro", lid["detail"])
+        self.assertIn("112", lid["detail"])
+        self.assertIn("lid 112 deg", s["headline"])
+        light = next(i for i in s["items"] if i["key"] == "ambient light")
+        self.assertEqual(light["level"], "ok")
+        self.assertIn("19.14", light["detail"])
+        self.assertNotIn("50 lux", light["detail"])
+
     def test_display_from_sysfs(self):
         s = sections.display()
         e = next(i for i in s["items"] if i["key"] == "eDP-1")
