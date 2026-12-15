@@ -47,6 +47,50 @@ INFRA = re.compile(r"^(iommu|dart|mailbox|interrupt-controller|pinctrl|power-man
                    r"framebuffer|soc|arm-io|smc-gpio|apcie-.*|reboot|rtc|hwmon)$")
 
 
+_SPI_CHILD_ROLES = (
+    (("panel-timing-controller", "dp855", "backlight", "panel"), "panel control"),
+    (("hid-transport", "keyboard", "trackpad"), "keyboard, trackpad"),
+    (("fingerprint", "mesa-fingerprint"), "Touch ID"),
+    (("flash", "spi-nor"), "NOR flash"),
+)
+
+
+def _spi_title(dtp):
+    """Derive an SPI controller's readable title from its DT child nodes so
+    panel/backlight, input, Touch ID, and NOR SPI buses are distinguishable."""
+    roles = []
+    fallback_children = []
+    for entry in sysfs.listdir(dtp):
+        child = dtp + "/" + entry
+        if not sysfs.isdir(child):
+            continue
+        compat = _strings(child + "/compatible")
+        if not compat and "@" not in entry:
+            continue
+        cbase = _base(entry)
+        hay = " ".join([cbase] + compat).lower()
+        matched = False
+        for needles, role in _SPI_CHILD_ROLES:
+            if any(n in hay for n in needles):
+                if role not in roles:
+                    roles.append(role)
+                matched = True
+                break
+        if not matched and cbase not in fallback_children:
+            fallback_children.append(cbase)
+    if roles:
+        return "SPI (%s)" % ", ".join(roles)
+    if fallback_children:
+        return "SPI (%s)" % ", ".join(fallback_children)
+    return BLOCK_TITLES["spi"]
+
+
+def _block_title(base, dtp):
+    if base == "spi":
+        return _spi_title(dtp)
+    return BLOCK_TITLES.get(base)
+
+
 def _node_name(dt_rel):
     return dt_rel.rsplit("/", 1)[-1]
 
@@ -229,7 +273,7 @@ def subsystems():
         dtp = DT_BASE + "/" + rel
         compat = _strings(dtp + "/compatible")
         st = _status(dtp)
-        rec = {"node": rel, "name": name, "block": base, "title": BLOCK_TITLES.get(base),
+        rec = {"node": rel, "name": name, "block": base, "title": _block_title(base, dtp),
                "kind": "infra" if (INFRA.match(base) or base not in BLOCK_TITLES) else "block",
                "compatible": compat, "dt_status": st}
         fw = sysfs.dt_value(dtp + "/apple,firmware-version")

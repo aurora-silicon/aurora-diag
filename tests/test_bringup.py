@@ -174,6 +174,41 @@ class TestSubsystems(Base):
         self.assertEqual(by_node[wifi_dt]["state"], {"level": "ok", "why": "bound to apple_centauri"})
         self.assertEqual(by_node["pci/0000:01:00.1"]["state"], {"level": "ok", "why": "bound to apple_centauri"})
 
+    def test_spi_titles_distinguish_dt_children(self):
+        dt_node(self.root, "soc", "simple-bus")
+        dt_node(self.root, "soc/spi@39b110000", "apple,t6000-spi")
+        dt_node(self.root, "soc/spi@39b110000/panel-timing-controller@0", "parade,dp855")
+        platform_dev(self.root, "39b110000.spi", "soc/spi@39b110000")
+
+        dt_node(self.root, "soc/spi@39b10c000", "apple,t6000-spi")
+        dt_node(self.root, "soc/spi@39b10c000/hid-transport@0", "apple,spi-hid-transport")
+        platform_dev(self.root, "39b10c000.spi", "soc/spi@39b10c000", "apple-spi")
+
+        dt_node(self.root, "soc/spi@39b108000", "apple,t6000-spi")
+        dt_node(self.root, "soc/spi@39b108000/fingerprint@0", "apple,mesa-fingerprint")
+        platform_dev(self.root, "39b108000.spi", "soc/spi@39b108000", "apple-spi")
+
+        dt_node(self.root, "soc/spi@39b104000", "apple,t6000-spi")
+        dt_node(self.root, "soc/spi@39b104000/flash@0", "jedec,spi-nor")
+        platform_dev(self.root, "39b104000.spi", "soc/spi@39b104000", "apple-spi")
+
+        dt_node(self.root, "soc/spi@39b100000", "apple,t6000-spi")
+        platform_dev(self.root, "39b100000.spi", "soc/spi@39b100000", "apple-spi")
+
+        by_node = {s["node"]: s for s in subsystems.subsystems()}
+        self.assertEqual(by_node["soc/spi@39b110000"]["title"], "SPI (panel control)")
+        self.assertEqual(by_node["soc/spi@39b10c000"]["title"], "SPI (keyboard, trackpad)")
+        self.assertEqual(by_node["soc/spi@39b108000"]["title"], "SPI (Touch ID)")
+        self.assertEqual(by_node["soc/spi@39b104000"]["title"], "SPI (NOR flash)")
+        self.assertEqual(by_node["soc/spi@39b100000"]["title"], "SPI (keyboard, trackpad, NOR)")
+
+        res = check.run(Machine(), api=False)
+        sub = {r.get("node"): r for r in res["checks"] if r["group"] == "subsys"}
+        self.assertEqual(sub["soc/spi@39b110000"]["name"], "SPI (panel control) spi@39b110000")
+        self.assertEqual(sub["soc/spi@39b110000"]["level"], "fail")
+        self.assertEqual(sub["soc/spi@39b10c000"]["name"], "SPI (keyboard, trackpad) spi@39b10c000")
+        self.assertEqual(sub["soc/spi@39b10c000"]["level"], "pass")
+
     def test_check_and_expect(self):
         m = Machine()
         res = check.run(m, api=False)
