@@ -141,6 +141,18 @@ class SuiteBootTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(jpath).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(tpath).st_mode), 0o600)
 
+    def test_board_id_preserved_when_hostname_matches_board(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,k114s\x00apple,t6050\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple MacBook Pro (14-inch, M5 Pro)\x00")
+        m = Machine()
+        red = privacy.Redactor([], ["k114s"], [], [], uuids=True)
+        with mock.patch.object(suite, "run_cmd", side_effect=self._mock_cmd()):
+            doc = suite.run_suites(m, names=["boot"], redactor=red)
+        self.assertEqual(doc["host"], "<host>")
+        self.assertEqual(doc["board"], "k114s")
+        self.assertEqual(doc["machine"]["board"], "apple,k114s")
+        self.assertIn("apple,k114s", doc["machine"]["compatible"])
+
     def test_cli_list_and_unknown_suite(self):
         buf = io.StringIO()
         with redirect_stdout(buf):

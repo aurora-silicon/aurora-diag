@@ -189,12 +189,15 @@ def run_suites(machine, names=None, options=None, redactor=None):
         modes.append("sleep")
     mode = "+".join(modes) if modes else "read-only"
 
+    raw_board = board_id(machine)
+    raw_mboard = getattr(machine, "board", None)
+    raw_compat = list(getattr(machine, "compatible", None) or [])
     doc = {
         "schema": SCHEMA,
         "version": SCHEMA_VERSION,
         "tool_version": __version__,
         "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "board": board_id(machine),
+        "board": raw_board,
         "host": os.uname().nodename,
         "kernel": os.uname().release,
         "machine": machine.as_dict() if machine else {},
@@ -210,6 +213,14 @@ def run_suites(machine, names=None, options=None, redactor=None):
     red = redactor if redactor is not None else privacy.for_report()
     out = red.tree(json.loads(json.dumps(doc, default=str)))
     out["host"] = "<host>"
+    # Preserve public DT hardware identifiers even if the host was named after its board (e.g. k114s).
+    if raw_board:
+        out["board"] = raw_board
+    if isinstance(out.get("machine"), dict):
+        if raw_mboard:
+            out["machine"]["board"] = raw_mboard
+        if raw_compat:
+            out["machine"]["compatible"] = raw_compat
     out["redacted"] = True
     return out
 
