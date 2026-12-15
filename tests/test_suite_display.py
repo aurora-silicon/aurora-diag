@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT
+"""Fixture tests for `aurora-diag suite display`."""
+
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from aurora_diag import gates, privacy, suite, sysfs
+from aurora_diag.machine import Machine
+
+
+def _write(root, rel, content):
+    path = os.path.join(root, rel.lstrip("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb" if isinstance(content, bytes) else "w") as f:
+        f.write(content)
+
+
+def _symlink(root, rel, target):
+    path = os.path.join(root, rel.lstrip("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.symlink(target, path)
+
+
+class SuiteDisplayTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self._old_root = sysfs.ROOT
+        sysfs.ROOT = self.root
+
+    def tearDown(self):
+        sysfs.ROOT = self._old_root
+        self._tmp.cleanup()
+
+    def test_laptop_internal_display_and_backlight_pass(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j616s\x00apple,t6040\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple MacBook Pro (16-inch, M4 Pro)\x00")
+        _symlink(self.root, "/sys/bus/platform/devices/238000000.dcp/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/status", "connected\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/enabled", "enabled\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/dpms", "On\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/modes", "3456x2234\n")
+        _write(self.root, "/sys/class/backlight/apple-panel-bl/brightness", "500\n")
+        _write(self.root, "/sys/class/backlight/apple-panel-bl/actual_brightness", "500\n")
+        _write(self.root, "/sys/class/backlight/apple-panel-bl/max_brightness", "1000\n")
+        _write(self.root, "/sys/class/backlight/apple-panel-bl/bl_power", "0\n")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        self.assertEqual(doc["cells"]["display"]["hv_state"], "working")
+        self.assertEqual(doc["cells"]["ext-display"]["hv_state"], "untested")
+
+    def test_desktop_without_internal_panel_marks_display_na(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j473\x00apple,t8112\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple Mac mini (M2, 2023)\x00")
+        # Desktop Mac mini has dcp@ in DT driving HDMI, with no panel/backlight child.
+        _write(self.root, "/sys/firmware/devicetree/base/soc/dcp@238000000/status", b"okay\x00")
+        _symlink(self.root, "/sys/bus/platform/devices/238000000.dcp/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _write(self.root, "/sys/class/drm/card1-HDMI-A-1/status", "disconnected\n")
+        _write(self.root, "/sys/class/drm/card1-HDMI-A-1/enabled", "disabled\n")
+        _write(self.root, "/sys/class/drm/card1-HDMI-A-1/dpms", "Off\n")
+        _write(self.root, "/sys/class/drm/card1-HDMI-A-1/modes", "")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        self.assertEqual(doc["cells"]["display"]["hv_state"], "na")
+        self.assertEqual(doc["cells"]["ext-display"]["hv_state"], "untested")
+
+
+if __name__ == "__main__":
+    unittest.main()
