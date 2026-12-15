@@ -74,6 +74,41 @@ class SuiteDisplayTest(unittest.TestCase):
         self.assertEqual(doc["cells"]["display"]["hv_state"], "na")
         self.assertEqual(doc["cells"]["ext-display"]["hv_state"], "untested")
 
+    def test_headless_laptop_disconnected_edp_reports_no_panel_connected(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j316s\x00apple,t6000\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple MacBook Pro (16-inch, M1 Pro, 2021)\x00")
+        _symlink(self.root, "/sys/bus/platform/devices/289c00000.dcp/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/status", "disconnected\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/enabled", "disabled\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/dpms", "On\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/modes", "")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        by = {c["name"]: c for c in doc["suites"]["display"]["checks"]}
+        self.assertEqual(by["display.internal"]["level"], "skip")
+        self.assertIn("no panel connected", by["display.internal"]["reason"])
+        self.assertEqual(by["display.backlight"]["level"], "skip")
+        self.assertEqual(doc["cells"]["display"]["status"], "skip")
+        self.assertEqual(doc["cells"]["display"]["hv_state"], "untested")
+
+    def test_unknown_edp_status_still_fails(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j316s\x00apple,t6000\x00apple,arm-platform\x00")
+        _symlink(self.root, "/sys/bus/platform/devices/289c00000.dcp/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/status", "unknown\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/enabled", "disabled\n")
+        _write(self.root, "/sys/class/drm/card1-eDP-1/modes", "")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        self.assertEqual(doc["result"], "fail")
+        self.assertEqual(doc["cells"]["display"]["hv_state"], "broken")
+
 
 if __name__ == "__main__":
     unittest.main()
