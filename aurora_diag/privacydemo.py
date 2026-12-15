@@ -21,10 +21,12 @@ Nothing is saved to disk or sent anywhere.
 
 The window shows the colours the indicator should draw for what is
 running now (red: main mic, orange: low-power mic, green: camera; split
-when several run), what the kernel reports (ISP capture_active, the ALSA
-PCM state) and what the desktop's indicator watcher reports. A source the
-kernel refuses while the panel is off or the indicator cannot be drawn
-(EPERM, ENODEV) shows "blocked by the privacy gate", not a crash.
+when several run) and what the kernel reports (the panel's live
+capture_indicator state and rectangle, capture_privacy module settings,
+per-device capture_privacy_indicator ownership, ISP/mic capture_active
+and the ALSA PCM state). A source the kernel refuses while the panel is
+off or the indicator cannot be drawn (EPERM, ENODEV) shows "blocked by
+the privacy gate", not a crash.
 
 `aurora-diag privacy-demo --camera --hq-mic --lp-mic --seconds N` runs the
 same states without a window, for indicator tests.
@@ -40,24 +42,21 @@ import re
 import struct
 import subprocess
 import sys
-import threading
 import time
 
 CAMERA, MIC_HQ, MIC_LP = "camera", "hq-mic", "lp-mic"
 KINDS = (MIC_HQ, MIC_LP, CAMERA)  # the order the indicator draws them in
 
-# Palette B, the colours the kernel and GNOME Shell draw.
+# Palette B, the colours the kernel indicator draws.
 COLOURS = {MIC_HQ: ("red", "#CF5665"), MIC_LP: ("orange", "#D98847"), CAMERA: ("green", "#5FC481")}
 TITLES = {CAMERA: "Camera", MIC_HQ: "Main microphone", MIC_LP: "Low-power microphone"}
 
-# aurora-capture-state bits (GNOME Shell's watcher)
-SHELL_BITS = {CAMERA: 1, MIC_HQ: 2, MIC_LP: 4}
-SHELL_WATCHER = "/usr/libexec/aurora-capture-state"
-
 HQ_PCM_IDS = ("hpai",)
 LP_PCM_IDS = ("lpai",)
-HQ_PCM_NAMES = ("High-Quality Microphone", "Microphone Array")
-LP_PCM_NAMES = ("Low-Power Microphone",)
+HQ_PCM_NAMES = ("HQAI (High Quality Array Interface)", "High-Quality Microphone", "Microphone Array")
+LP_PCM_NAMES = ("LPMic (Low-Power Microphone)", "Low-Power Microphone")
+
+POLICY_MODES = {0: "off", 1: "strict", 2: "strict+locked"}
 
 # What a refused capture looks like: the indicator gate returns ENODEV
 # while the panel is off and EPERM when capture is not allowed.
@@ -93,7 +92,7 @@ class Camera:
         self.node, self.name, self.devnode = node, name, devnode
 
     def as_dict(self):
-        return {"kind": CAMERA, "device": self.devnode, "name": self.name}
+        return {"kind": CAMERA, "node": self.node, "device": self.devnode, "name": self.name}
 
 
 def _read(path):
@@ -252,80 +251,155 @@ def capture_active(root="/"):
     return any(v == "1" for v in vals)
 
 
-def kernel_report(mics, root="/"):
-    rep = {CAMERA: capture_active(root)}
+def _indicator_owner(path):
+    v = (_read(path) or "").strip()
+    return v if v in ("kernel", "none") else None
+
+
+def _active_flag(path):
+    v = (_read(path) or "").strip()
+    if v == "1":
+        return True
+    if v == "0":
+        return False
+    return None
+
+
+def capture_privacy_policy(root="/"):
+    """Kernel capture_privacy module parameters, or None when absent."""
+    base = os.path.join(root, "sys/module/capture_privacy/parameters")
+    out = {}
+    for key in ("mode", "style", "camera", "panel_off"):
+        raw = _read(os.path.join(base, key))
+        if raw is None:
+            continue
+        val = raw.strip()
+        if not val:
+            continue
+        if key == "mode":
+            m = _int(val)
+            out[key] = m if m is not None else val
+        else:
+            out[key] = val
+    return out or None
+
+
+def panel_indicator(root="/"):
+    """Live kernel indicator state, bounding rect and style from the built-in
+    panel's DRM connector (/sys/class/drm/card*-eDP-*/capture_indicator), or
+    None when not exposed."""
+    drm = os.path.join(root, "sys/class/drm")
+    try:
+        entries = sorted(os.listdir(drm))
+    except OSError:
+        return None
+    for conn in entries:
+        if "-eDP-" not in conn:
+            continue
+        cdir = os.path.join(drm, conn)
+        raw = _read(os.path.join(cdir, "capture_indicator"))
+        if raw is None:
+            continue
+        parts = raw.strip().split()
+        if len(parts) != 6:
+            continue
+        state, sx, sy, sw, sh, style = parts
+        nums = [_int(v) for v in (sx, sy, sw, sh)]
+        if any(n is None or n < 0 for n in nums):
+            continue
+        return {
+            "connector": conn,
+            "state": state,
+            "rect": nums,
+            "style": style,
+            "owner": _indicator_owner(os.path.join(cdir, "capture_privacy_indicator")),
+        }
+    return None
+
+
+def camera_indicator_owner(root="/", cam_node=None):
+    """The primary camera V4L2 node's capture_privacy_indicator ('kernel' or
+    'none'), or None when absent."""
+    if cam_node:
+        return _indicator_owner(os.path.join(root, "sys/class/video4linux", cam_node, "capture_privacy_indicator"))
+    for p in sorted(glob.glob(os.path.join(root, "sys/class/video4linux/video*/capture_privacy_indicator")),
+                    key=lambda s: int(re.sub(r"\D", "", os.path.basename(os.path.dirname(s))) or 0)):
+        owner = _indicator_owner(p)
+        if owner is not None:
+            return owner
+    return None
+
+
+def kernel_report(mics, root="/", cam_node=None):
+    rep = {
+        CAMERA: capture_active(root),
+        "camera_indicator": camera_indicator_owner(root, cam_node),
+        "indicator": panel_indicator(root),
+        "policy": capture_privacy_policy(root),
+    }
     for kind in (MIC_HQ, MIC_LP):
         m = mics.get(kind)
         if not m:
             rep[kind] = None
             continue
         st, pid = pcm_state(m.status_path)
-        rep[kind] = {"state": st, "pid": pid}
+        sdir = os.path.join(root, "sys/class/sound/pcmC%dD%dc" % (m.card, m.device))
+        rep[kind] = {
+            "state": st,
+            "pid": pid,
+            "active": _active_flag(os.path.join(sdir, "capture_active")),
+            "indicator": _indicator_owner(os.path.join(sdir, "capture_privacy_indicator")),
+        }
     return rep
+
+
+def indicator_text(rep):
+    """Human-readable summary of the kernel panel indicator state and policy."""
+    ind = rep.get("indicator")
+    pol = rep.get("policy") or {}
+    pol_bits = []
+    if "mode" in pol:
+        mode = pol["mode"]
+        label = POLICY_MODES.get(mode)
+        pol_bits.append("mode %s (%s)" % (mode, label) if label else "mode %s" % mode)
+    if "style" in pol:
+        pol_bits.append("style %s" % pol["style"])
+    if "camera" in pol:
+        pol_bits.append("camera %s" % pol["camera"])
+    suffix = " [%s]" % ", ".join(pol_bits) if pol_bits else ""
+    if ind is not None:
+        st = ind["state"]
+        if st == "off":
+            return "off" + suffix
+        x, y, w, h = ind["rect"]
+        style = ind["style"]
+        return "%s (%s at %d,%d %dx%d)%s" % (st, style, x, y, w, h, suffix)
+    if pol.get("mode") == 0:
+        return "off" + suffix
+    return "not exposed by this kernel: check the top of the screen" + suffix
 
 
 def kernel_text(rep):
     parts = []
     cam = rep.get(CAMERA)
-    parts.append("camera: %s" % ("streaming" if cam else "idle" if cam is False else "not exposed by this kernel (no capture_active)"))
+    cam_s = "streaming" if cam else "idle" if cam is False else "not exposed by this kernel (no capture_active)"
+    cam_ind = rep.get("camera_indicator")
+    if cam_ind is not None:
+        cam_s += " [indicator: %s]" % cam_ind
+    parts.append("camera: %s" % cam_s)
     for kind in (MIC_HQ, MIC_LP):
         r = rep.get(kind)
         if r is None:
             continue
         st = r["state"] or "?"
-        parts.append("%s PCM: %s%s" % ("main mic" if kind == MIC_HQ else "LP mic", st.lower(),
-                                        " (pid %d)" % r["pid"] if r.get("pid") else ""))
+        mic_s = "%s PCM: %s%s" % ("main mic" if kind == MIC_HQ else "LP mic", st.lower(),
+                                  " (pid %d)" % r["pid"] if r.get("pid") else "")
+        if r.get("active") is not None:
+            mic_s += ", active=%d" % (1 if r["active"] else 0)
+        if r.get("indicator") is not None:
+            mic_s += " [indicator: %s]" % r["indicator"]
+        parts.append(mic_s)
     return "; ".join(parts)
-
-
-def shell_kinds(bits):
-    return [k for k in KINDS if bits & SHELL_BITS[k]]
-
-
-class ShellWatch:
-    """Runs GNOME Shell's indicator watcher (aurora-capture-state) and keeps
-    its last state. None while it is not installed or not running."""
-
-    def __init__(self, path=SHELL_WATCHER):
-        self.path, self.state, self.proc, self.dead = path, None, None, False
-
-    def start(self):
-        if not os.access(self.path, os.X_OK):
-            return False
-        try:
-            self.proc = subprocess.Popen([self.path], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, text=True, bufsize=1)
-        except OSError:
-            return False
-        threading.Thread(target=self._read, daemon=True).start()
-        return True
-
-    def _read(self):
-        for line in self.proc.stdout:
-            line = line.strip()
-            if line.isdigit():
-                self.state = int(line)
-        self.state, self.dead = None, True
-
-    def stop(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(2)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-        self.proc = None
-
-
-def shell_text(watch):
-    if watch is None or watch.proc is None:
-        return "no indicator watcher on this desktop (%s): look at the top of the screen" % SHELL_WATCHER
-    if watch.dead:
-        return "the indicator watcher stopped"
-    if watch.state is None:
-        return "starting"
-    kinds = shell_kinds(watch.state)
-    return describe(kinds) if kinds else "nothing (no indicator)"
 
 
 # -- errors ------------------------------------------------------------------------
@@ -364,11 +438,11 @@ def gst():
     return _GST
 
 
-def pw_nodes():
+def pw_nodes(timeout=3.0):
     """The PipeWire graph as pw-dump objects, or None when PipeWire cannot be
     reached (no session, no pw-dump)."""
     try:
-        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3).stdout
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=max(0.1, timeout)).stdout
         return json.loads(out or "[]")
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -377,7 +451,7 @@ def pw_nodes():
 HQ_WAIT_S = 4.0
 
 
-def hq_target(mic=None, wait=HQ_WAIT_S, nodes=pw_nodes, sleep=time.sleep, clock=time.monotonic):
+def hq_target(mic=None, wait=HQ_WAIT_S, nodes=None, sleep=time.sleep, clock=time.monotonic):
     """The PipeWire node to record the main microphone from: the processed
     sgv2 mic source when there is one, else the node PipeWire made for the
     built-in microphone PCM (mic, a Mic or inventory entry). A session that
@@ -385,11 +459,18 @@ def hq_target(mic=None, wait=HQ_WAIT_S, nodes=pw_nodes, sleep=time.sleep, clock=
     for up to `wait` seconds. None when there is none."""
     deadline = clock() + wait
     while True:
-        graph = nodes()
+        remaining = deadline - clock()
+        if nodes is None or nodes is pw_nodes:
+            graph = pw_nodes(timeout=max(0.1, min(3.0, remaining)))
+        else:
+            graph = nodes()
         target = pick_hq_target(graph or [], mic)
-        if target is not None or clock() >= deadline:
+        if target is not None:
             return target
-        sleep(0.5)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return None
+        sleep(min(0.5, remaining))
 
 
 def _mic_card_dev(mic):
@@ -428,10 +509,14 @@ def pick_hq_target(nodes, mic=None):
         for p in sources:
             card = _int(p.get("alsa.card", p.get("api.alsa.pcm.card")))
             if (card, _int(p.get("alsa.device"))) == want and p.get("api.alsa.pcm.stream", "capture") == "capture":
-                return p["node.name"]
+                name = p.get("node.name")
+                if name:
+                    return name
     for p in sources:
         if p.get("api.alsa.pcm.id") in HQ_PCM_IDS or p.get("alsa.id") in HQ_PCM_IDS:
-            return p["node.name"]
+            name = p.get("node.name")
+            if name:
+                return name
     return None
 
 
@@ -694,6 +779,7 @@ def run_headless(kinds, seconds, loopback=False, as_json=False, out=sys.stdout, 
     refused one; 1: any other failure."""
     inv = inventory(root)
     mics = find_mics(root)
+    cam_node = inv[CAMERA]["devices"][0].get("node") if inv[CAMERA]["available"] else None
     missing = [k for k in kinds if not inv[k]["available"]]
     for k in missing:
         _emit(out, as_json, {"event": "absent", "kind": k, "why": inv[k]["why"]},
@@ -708,8 +794,6 @@ def run_headless(kinds, seconds, loopback=False, as_json=False, out=sys.stdout, 
         return EXIT_ERROR
     loop = GLib.MainLoop()
     sources = [s for s in (source_for(k, inv, loopback=loopback, root=root) for k in kinds if k not in missing) if s]
-    watch = ShellWatch()
-    watch.start()
     for s in sources:
         if s.state != "off":
             continue  # could not even be set up; its detail says why
@@ -720,12 +804,12 @@ def run_headless(kinds, seconds, loopback=False, as_json=False, out=sys.stdout, 
 
     def tick():
         active = [s.kind for s in sources if s.state == "live"]
-        rep = kernel_report(mics, root)
+        rep = kernel_report(mics, root, cam_node=cam_node)
         rec = {"event": "status", "t": round(seconds - max(0.0, deadline - time.monotonic()), 1),
                "expected": [c[2] for c in expected(active)], "expected_text": describe(active),
-               "kernel": rep, "shell": watch.state, "sources": [s.as_dict() for s in sources]}
-        _emit(out, as_json, rec, "%5.1fs  should show: %s | kernel: %s | shell: %s | %s" % (
-            rec["t"], rec["expected_text"], kernel_text(rep), shell_text(watch),
+               "kernel": rep, "sources": [s.as_dict() for s in sources]}
+        _emit(out, as_json, rec, "%5.1fs  should show: %s | indicator: %s | kernel: %s | %s" % (
+            rec["t"], rec["expected_text"], indicator_text(rep), kernel_text(rep),
             ", ".join("%s %s%s" % (s.kind, s.state, "" if s.peak_db is None else " %.0f dB" % s.peak_db) for s in sources)))
         if time.monotonic() >= deadline or all(s.state not in ("live", "starting") for s in sources):
             loop.quit()
@@ -741,7 +825,6 @@ def run_headless(kinds, seconds, loopback=False, as_json=False, out=sys.stdout, 
     finally:
         for s in sources:
             s.stop()
-        watch.stop()
     res = [s.as_dict() for s in sources]
     states = [s["state"] for s in res]
     rc = EXIT_BLOCKED if "blocked" in states else EXIT_ERROR if any(
