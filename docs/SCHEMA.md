@@ -369,3 +369,49 @@ Exit codes: `0` pass, `1` warn or skip, `2` fail. Every probe is bounded with
   `--require-external`), plus 0 new DCP/DRM errors in `dmesg`.
 - `all`: runs `gpu-scale`, `video`, `power`, and `display` in sequence and
   includes per-gate documents under `"gates"`.
+
+## suite (`aurora-diag suite [NAME ...] --json`)
+
+One redacted document, `schema: "aurora-diag/suite"`, `version: 1`:
+
+```json
+{
+  "schema": "aurora-diag/suite",
+  "version": 1,
+  "tool_version": "0.6.0",
+  "generated": "2026-12-16T00:00:00Z",
+  "board": "j616s",
+  "host": "<host>",
+  "kernel": "7.3.0-aurora",
+  "machine": {"compatible": [...], "model": "...", "board": "apple,j616s", "soc": "apple,t6040", "apple": true, "firmware": {...}},
+  "mode": "read-only",
+  "result": "pass" | "warn" | "skip" | "fail",
+  "exit": 0 | 1 | 2,
+  "counts": {"pass": 4, "warn": 0, "skip": 0, "fail": 0},
+  "suites": {
+    "boot": {
+      "title": "Boot health",
+      "description": "...",
+      "result": "pass",
+      "exit": 0,
+      "counts": {"pass": 4, "warn": 0, "skip": 0, "fail": 0},
+      "checks": [{"name": "boot.failed_units", "level": "pass", "reason": "...", "cell": "boot"}],
+      "cells": {"boot": {"status": "pass", "hv_state": "working", "summary": "...", "passive": true}},
+      "details": {...},
+      "elapsed_s": 0.05
+    }
+  },
+  "cells": {
+    "boot": {"status": "pass", "hv_state": "working", "suite": "boot", "summary": "...", "passive": true}
+  },
+  "elapsed_s": 0.06,
+  "redacted": true
+}
+```
+
+Exit codes: `0` pass (or all checks skipped), `1` warn, `2` fail or invalid arguments.
+Every suite is read-only and safe on any Mac by default (`mode: "read-only"`),
+redacted via `privacy.for_report()`, and reports `cells` keyed by
+`aurora-silicon/hardware-validation` feature IDs (`hv_state`: `working`, `partial`,
+`broken`, `untested`, `na`). Passing `-o DIR` writes `<board>-suite.json` and
+`<board>-suite.txt` (mode `0600`).

@@ -810,6 +810,45 @@ def cmd_irq_watch(args, m):
                    for s in doc["readings"]) else 0
 
 
+def cmd_suite(args, m):
+    from . import suite, suites
+    if args.list:
+        avail = [
+            {"name": mod.NAME, "title": mod.TITLE, "description": mod.DESCRIPTION, "cells": list(mod.CELLS)}
+            for mod in suites.discover()
+        ]
+        if args.json:
+            print(json.dumps({"schema": "aurora-diag/suite-list", "version": 1, "suites": avail}, default=str))
+        else:
+            for s in avail:
+                print("%-10s %-24s cells=%-28s %s" % (
+                    s["name"], s["title"], ",".join(s["cells"]), s["description"]))
+        return 0
+    if args.sleep_seconds < 5 or args.sleep_seconds > 60:
+        raise ValueError("--sleep-seconds must be between 5 and 60")
+    opts = suite.default_options(
+        timeout=args.timeout,
+        no_api=args.no_api,
+        audible=args.audible,
+        owner_allow_audible=bool(args.owner_allow_audible or os.environ.get("AURORA_DIAG_OWNER_ALLOW_AUDIBLE") == "1"),
+        sleep=args.sleep,
+        sleep_mode=args.sleep_mode,
+        sleep_seconds=args.sleep_seconds,
+    )
+    doc = suite.run_suites(m, names=args.names or None, options=opts)
+    paths = suite.write(doc, args.output) if args.output else None
+    log.event("suite", board=doc.get("board"), result=doc["result"], exit=doc["exit"],
+              counts=doc["counts"], suites=list((doc.get("suites") or {}).keys()),
+              files=paths, elapsed_s=doc["elapsed_s"])
+    if args.json:
+        print(json.dumps(doc, default=str))
+    else:
+        sys.stdout.write(suite.render(doc, verbose=args.verbose))
+        if paths:
+            print("written: %s %s" % paths, file=sys.stderr)
+    return doc["exit"]
+
+
 def cmd_gate(args, m):
     from . import gates
     sub = args.gate_cmd or "all"
@@ -1025,6 +1064,19 @@ def parser():
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
     x.add_argument("--out", help="report path without extension (default: ~user/aurora-dj-check-<time>)")
 
+    x = sub.add_parser("suite", help="read-only integration verification suites with hardware-validation cell output; exit 0/1/2")
+    x.add_argument("names", nargs="*", help="suite names to run (default: all registered suites)")
+    x.add_argument("--list", action="store_true", help="list available suites and their hardware-validation cell IDs")
+    x.add_argument("--timeout", type=float, default=15.0, help="per-probe deadline in seconds (default 15)")
+    x.add_argument("--no-api", action="store_true", help="skip GL/Vulkan/gpubench smoke probes")
+    x.add_argument("--audible", action="store_true", help="opt-in audio playback check (requires --owner-allow-audible and active speakerguardd v2)")
+    x.add_argument("--owner-allow-audible", action="store_true", help="confirm the machine owner permits audible playback")
+    x.add_argument("--sleep", action="store_true", help="opt-in actual suspend/resume test using the PMU RTC (disabled by default)")
+    x.add_argument("--sleep-mode", choices=("s2idle", "deep"), default="s2idle", help="mem_sleep mode when --sleep is set (default s2idle)")
+    x.add_argument("--sleep-seconds", type=int, default=15, help="RTC wake timer in seconds for --sleep (5..60, default 15)")
+    x.add_argument("-o", "--output", metavar="DIR", help="also write redacted <board>-suite.json and <board>-suite.txt into DIR")
+    x.add_argument("-v", "--verbose", action="store_true", help="show skipped checks in human output")
+
     g = sub.add_parser("gate", help="shipping validation gates (shipping, flatpak, session, platform, gpu-scale, video, power, display, all); exit 0/1/2")
     gs = g.add_subparsers(dest="gate_cmd")
     x = gs.add_parser("flatpak", help="check the renderer in an installed Flatpak sandbox")
@@ -1074,11 +1126,12 @@ COMMANDS = {
     "panic-log": cmd_panic_log,
     "dj-check": cmd_dj_check,
     "irq-watch": cmd_irq_watch,
+    "suite": cmd_suite,
     "gate": cmd_gate,
 }
 
 
-DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch", "gate")
+DOCUMENT_COMMANDS = ("panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch", "suite", "gate")
 GLOBAL_FLAGS = ("--json", "--allow-unknown", "--dry-run")
 
 
@@ -1133,7 +1186,7 @@ def main(argv=None):
     except BrokenPipeError:
         return 0
     except (ValueError, OSError) as e:
-        if args.cmd in ("diff", "check"):
+        if args.cmd in ("diff", "check", "suite"):
             print("aurora-diag: %s" % e, file=sys.stderr)
             return 2
         raise
