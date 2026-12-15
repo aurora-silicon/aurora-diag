@@ -10,8 +10,9 @@ check:
 	$(PYTHON) -B -m unittest discover -s tests
 
 install:
-	install -d $(SHARE)/aurora_diag
+	install -d $(SHARE)/aurora_diag $(SHARE)/aurora_diag/suites
 	install -m644 aurora_diag/*.py $(SHARE)/aurora_diag/
+	install -m644 aurora_diag/suites/*.py $(SHARE)/aurora_diag/suites/
 	install -m644 aurora_diag/macos_baseline.json $(SHARE)/aurora_diag/
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/doc/aurora-diag
 	install -m755 bin/aurora-diag $(DESTDIR)$(PREFIX)/bin/aurora-diag
@@ -26,8 +27,9 @@ install:
 # three releases.
 install-atomic:
 	set -e; S=$(SHARE); N=releases/$$(date +%Y%m%d%H%M%S)-$$$$; R=$$S/$$N; \
-	install -d $$R/aurora_diag $(DESTDIR)$(PREFIX)/bin; \
+	install -d $$R/aurora_diag $$R/aurora_diag/suites $(DESTDIR)$(PREFIX)/bin; \
 	install -m644 aurora_diag/*.py aurora_diag/macos_baseline.json $$R/aurora_diag/; \
+	install -m644 aurora_diag/suites/*.py $$R/aurora_diag/suites/; \
 	install -m755 bin/aurora-diag $$S/.aurora-diag.bin.new; \
 	install -m755 bin/aurora-panic-log $(DESTDIR)$(PREFIX)/bin/.aurora-panic-log.new; \
 	sync; \

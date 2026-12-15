@@ -20,6 +20,8 @@ Use `gate platform` for a quick read-only inventory or a before/after sleep comp
 The combined suite also runs headless GPU and media workloads.
 
     aurora-diag status                   # what works: kernel, fleet, boot chain, firmware, each block reported vs working
+    aurora-diag suite --json             # read-only integration verification suites with hardware-validation cell output
+    aurora-diag suite --list             # list available verification suites and target cell IDs
     aurora-diag check                    # pass/warn/fail per block and service, exit 0/1/2
     aurora-diag snapshot -o good.json    # remember a known-good boot
     aurora-diag check --expect good.json # after a kernel update: anything missing fails
