@@ -38,8 +38,7 @@ SEVERE_TAINT_BITS = frozenset((4, 5, 7, 14))
 
 FATAL_LOG_RE = re.compile(
     r"(?:\bKernel panic\b|\bInternal error:|\bUnable to handle kernel|"
-    r"\bOops:|\bBUG:|SError Interrupt|\bgeneral protection fault\b|\bkernel BUG at\b)",
-    re.I,
+    r"\bOops:|\bBUG:|SError Interrupt|\bgeneral protection fault\b|\bkernel BUG at\b)"
 )
 WARN_LOG_RE = re.compile(r"(?:---\s*\[\s*cut here\s*\]\s*---|\bWARNING:\s+CPU:)")
 
@@ -95,11 +94,28 @@ def _kernel_log(timeout):
 
 def _selinux(timeout):
     enforce = sysfs.read("/sys/fs/selinux/enforce")
-    if enforce in ("0", "1"):
-        return ("Enforcing" if enforce == "1" else "Permissive"), "sysfs"
+    if enforce == "1":
+        return "Enforcing", "sysfs"
+    if enforce == "0":
+        # Kernels with CONFIG_SECURITY_SELINUX=y expose enforce=0 on Debian/Arch
+        # even when no SELinux policy is loaded; treat policy-less systems as inactive.
+        has_policy = (
+            sysfs.exists("/sys/fs/selinux/policy")
+            or sysfs.exists("/etc/selinux/config")
+        )
+        if not has_policy:
+            return None, None
+        return "Permissive", "sysfs"
     rc, out, _, cmd_err = suite.run_cmd(["getenforce"], timeout=timeout)
     if cmd_err is None and rc == 0 and out.strip():
-        return out.strip(), "getenforce"
+        val = out.strip()
+        if val.lower() == "disabled":
+            cfg = sysfs.read("/etc/selinux/config") or ""
+            m = re.search(r"^\s*SELINUX\s*=\s*(\S+)", cfg, re.M)
+            if m and m.group(1).lower() in ("enforcing", "permissive"):
+                return "Disabled (configured %s)" % m.group(1).lower(), "config"
+            return None, None
+        return val, "getenforce"
     cfg = sysfs.read("/etc/selinux/config") or ""
     m = re.search(r"^\s*SELINUX\s*=\s*(\S+)", cfg, re.M)
     if m and m.group(1).lower() in ("enforcing", "permissive"):
@@ -143,6 +159,14 @@ def run(machine, options):
     elif taint == 0:
         checks.append(suite.row("boot.taint", "pass", "kernel untainted (0)", cell="boot"))
         details["tainted"] = {"mask": 0, "flags": []}
+    elif taint == 4 and getattr(machine, "apple", False):
+        # Linux arm64 sets TAINT_CPU_OUT_OF_SPEC (S, bit 2) on Apple silicon heterogeneous P/E cores.
+        checks.append(suite.row(
+            "boot.taint", "pass",
+            "tainted 4 (S:out-of-spec SMP, expected on Apple silicon heterogeneous cores)",
+            cell="boot",
+        ))
+        details["tainted"] = {"mask": taint, "flags": ["S"], "severe": False, "expected_hetero_smp": True}
     else:
         flags = decode_taint(taint)
         severe = [f for f in flags if f[0] in SEVERE_TAINT_BITS]

@@ -191,6 +191,7 @@ def run_suites(machine, names=None, options=None, redactor=None):
 
     raw_board = board_id(machine)
     raw_mboard = getattr(machine, "board", None)
+    raw_model = getattr(machine, "model", None)
     raw_compat = list(getattr(machine, "compatible", None) or [])
     doc = {
         "schema": SCHEMA,
@@ -213,12 +214,14 @@ def run_suites(machine, names=None, options=None, redactor=None):
     red = redactor if redactor is not None else privacy.for_report()
     out = red.tree(json.loads(json.dumps(doc, default=str)))
     out["host"] = "<host>"
-    # Preserve public DT hardware identifiers even if the host was named after its board (e.g. k114s).
+    # Preserve public DT hardware identifiers even if the host was named after its board/model (e.g. k114s, mini).
     if raw_board:
         out["board"] = raw_board
     if isinstance(out.get("machine"), dict):
         if raw_mboard:
             out["machine"]["board"] = raw_mboard
+        if raw_model:
+            out["machine"]["model"] = raw_model
         if raw_compat:
             out["machine"]["compatible"] = raw_compat
     out["redacted"] = True
