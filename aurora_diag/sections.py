@@ -878,8 +878,13 @@ def sensors(readings=None):
         devs.setdefault(r["dev"], []).append(r)
     items = []
     # Colour temperature: the documented in_colortemp channel, else the older in_cct one.
-    for kind, rx, unit in (("ambient light", r"illuminance", "lux"), ("colour temperature", r"in_colortemp|in_cct", "K"),
-                           ("lid angle", r"angl", "deg")):
+    # Match measurement channels explicitly so gyroscope angular-velocity or
+    # metadata attributes (e.g. in_anglvel_sampling_frequency) never shadow them.
+    lux_rx = r"^in_illuminance[0-9]*_(?:input|raw)$"
+    cct_rx = r"^in_(?:colortemp|cct)[0-9]*_(?:input|raw)$"
+    ang_rx = r"^in_angl[0-9]*_(?:input|raw)$"
+    for kind, rx, unit in (("ambient light", lux_rx, "lux"), ("colour temperature", cct_rx, "K"),
+                           ("lid angle", ang_rx, "deg")):
         rr = next((r for r in sorted(iio, key=lambda r: "in_cct" in r["attr"]) if re.search(rx, r["attr"])), None)
         if rr:
             v = rr["value"]
@@ -921,8 +926,8 @@ def sensors(readings=None):
     tables.append(table("hwmon devices (channel counts)", ("device", "temp", "in", "curr", "power", "fan", "unreadable"),
                         [[d, e.get("temp", 0), e.get("in", 0), e.get("curr", 0), e.get("power", 0), e.get("fan", 0), e.get("unreadable", 0)]
                          for d, e in sorted(hw.items())]))
-    lux = next((r["value"] for r in iio if "illuminance" in r["attr"]), None)
-    ang = next((r["value"] for r in iio if "angl" in r["attr"]), None)
+    lux = next((r["value"] for r in iio if re.search(lux_rx, r["attr"])), None)
+    ang = next((r["value"] for r in iio if re.search(ang_rx, r["attr"])), None)
     acc = found.get("accelerometer")
     head = []
     if isinstance(ang, (int, float)):
