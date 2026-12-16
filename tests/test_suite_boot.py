@@ -99,6 +99,7 @@ class SuiteBootTest(unittest.TestCase):
     def test_boot_permissive_and_oot_taint_warn(self):
         _write(self.root, "/proc/sys/kernel/tainted", "4096\n")  # bit 12: O (out-of-tree)
         _write(self.root, "/sys/fs/selinux/enforce", "0\n")
+        _write(self.root, "/etc/selinux/config", "SELINUX=permissive\n")
         m = Machine()
         red = privacy.Redactor([], [], [], [], uuids=True)
         with mock.patch.object(suite, "run_cmd", side_effect=self._mock_cmd()):
@@ -109,6 +110,31 @@ class SuiteBootTest(unittest.TestCase):
         self.assertEqual(by["boot.taint"]["level"], "warn")
         self.assertEqual(by["boot.selinux"]["level"], "warn")
         self.assertEqual(doc["cells"]["boot"]["hv_state"], "partial")
+
+    def test_boot_debian_selinux_without_policy_skips_and_apple_taint4_passes(self):
+        _write(self.root, "/proc/sys/kernel/tainted", "4\n")  # S: out-of-spec SMP on Apple silicon
+        _write(self.root, "/sys/fs/selinux/enforce", "0\n")  # no policy / no /etc/selinux/config
+        m = Machine()
+        red = privacy.Redactor([], ["mini"], [], [], uuids=True)
+        fake = self._mock_cmd(dmesg_out="apple-dcp: firmware bug: harmless notice\nsome-drv: internal error: retried\n")
+        with mock.patch.object(suite, "run_cmd", side_effect=fake):
+            doc = suite.run_suites(m, names=["boot"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        self.assertEqual(doc["cells"]["boot"]["hv_state"], "working")
+        by = {c["name"]: c for c in doc["suites"]["boot"]["checks"]}
+        self.assertEqual(by["boot.taint"]["level"], "pass")
+        self.assertEqual(by["boot.oops"]["level"], "pass")
+        self.assertEqual(by["boot.selinux"]["level"], "skip")
+
+    def test_model_preserved_when_hostname_is_mini(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j274\x00apple,t8103\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple Mac mini (M1, 2020)\x00")
+        m = Machine()
+        red = privacy.Redactor([], ["mini"], [], [], uuids=True)
+        with mock.patch.object(suite, "run_cmd", side_effect=self._mock_cmd()):
+            doc = suite.run_suites(m, names=["boot"], redactor=red)
+        self.assertEqual(doc["board"], "j274")
+        self.assertEqual(doc["machine"]["model"], "Apple Mac mini (M1, 2020)")
 
     def test_boot_non_selinux_distro_skips_selinux(self):
         os.unlink(os.path.join(self.root, "sys/fs/selinux/enforce"))
