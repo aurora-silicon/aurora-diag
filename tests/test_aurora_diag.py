@@ -6,6 +6,8 @@
 
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -326,12 +328,13 @@ class TestFans(Base):
         with self.assertRaisesRegex(control.Refused, "fan_control=1"):
             fans.set_fan(Machine(), 1, 3000, start_guard=False)
 
-    def _guard(self, max_temp=90):
+    def _guard(self, max_temp=90, *, events=False):
         env = dict(os.environ)
         code = ("import sys; sys.path.insert(0, %r); from aurora_diag import fans, log, sysfs; "
-                "sysfs.ROOT=%r; log.setup(); fans.run_guard(%r, interval=0.1, blind_limit=0.5)"
-                % (os.path.dirname(HERE), self.root, max_temp))
-        return subprocess.Popen([sys.executable, "-c", code], env=env)
+                "sysfs.ROOT=%r; log.setup(stdout_json=%r); fans.run_guard(%r, interval=0.1, blind_limit=0.5)"
+                % (os.path.dirname(HERE), self.root, events, max_temp))
+        return subprocess.Popen([sys.executable, "-c", code], env=env,
+                                stdout=subprocess.PIPE if events else None)
 
     def _wait(self, p, t=10):
         p.wait(timeout=t)
@@ -366,14 +369,22 @@ class TestFans(Base):
         self._wait(p)
         self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
 
-    def test_guard_sigkill_is_bounded_by_restore(self):
+    def test_guard_sigterm_restores_auto(self):
         build(self.root)
         fans.set_fan(Machine(), 1, 3000, lease=60, start_guard=False)
-        p = self._guard()
-        time.sleep(0.3)
-        p.terminate()
-        self._wait(p)
+        with self._guard(events=True) as p:
+            try:
+                # run_guard emits guard_run after installing its signal handlers.
+                self.assertTrue(select.select([p.stdout], [], [], 10)[0], "guard startup timed out")
+                self.assertEqual(json.loads(p.stdout.readline())["event"], "guard_run")
+                p.terminate()
+                self.assertEqual(p.wait(timeout=10), 0)
+            finally:
+                if p.poll() is None:
+                    p.kill()
         self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
+        self.assertTrue(any(e["event"] == "guard_exit" and e["reason"] == "signal %d" % signal.SIGTERM
+                            for e in self.logs()))
 
     def test_nonfinite_and_invalid_fan_limits_refused(self):
         build(self.root)
