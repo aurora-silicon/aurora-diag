@@ -57,7 +57,7 @@ class SuitePlatformTest(unittest.TestCase):
         self.assertEqual(doc["result"], "pass")
         self.assertEqual(doc["cells"]["nvram"]["status"], "pass")
         self.assertEqual(doc["cells"]["reboot"]["status"], "pass")
-        self.assertEqual(doc["cells"]["power-profiles"]["hv_state"], "working")
+        self.assertEqual(doc["cells"]["power-profiles"]["hv_state"], "partial")
         self.assertEqual(doc["cells"]["sdcard"]["status"], "pass")
         self.assertEqual(doc["cells"]["ethernet"]["hv_state"], "na")
         self.assertEqual(doc["cells"]["nfc"]["hv_state"], "untested")
@@ -80,6 +80,18 @@ class SuitePlatformTest(unittest.TestCase):
         self.assertEqual(doc["cells"]["ethernet"]["hv_state"], "working")
         self.assertEqual(doc["cells"]["sdcard"]["hv_state"], "na")
         self.assertEqual(doc["cells"]["magsafe"]["hv_state"], "na")
+
+    def test_unbound_pci_ethernet_reports_broken_not_na(self):
+        os.unlink(os.path.join(self.root, "sys/class/power_supply/macsmc-battery/type"))
+        os.rmdir(os.path.join(self.root, "sys/class/mmc_host/mmc0"))
+        _write(self.root, "/sys/bus/pci/devices/0000:03:00.0/class", "0x020000\n")
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(suite, "run_cmd", return_value=(None, "", "", "command not found: powerprofilesctl")):
+            doc = suite.run_suites(m, names=["platform"], redactor=red)
+        self.assertEqual(doc["result"], "fail")
+        self.assertEqual(doc["cells"]["ethernet"]["status"], "fail")
+        self.assertEqual(doc["cells"]["ethernet"]["hv_state"], "broken")
 
 
 if __name__ == "__main__":

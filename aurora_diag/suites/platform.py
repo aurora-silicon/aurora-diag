@@ -105,7 +105,19 @@ def _ethernet_info():
             "linked": (oper == "up" and carrier == "1"),
             "speed_Mbps": speed if (speed is not None and speed > 0) else None,
         })
-    return nics
+    pci_nics = []
+    for dev in sysfs.listdir("/sys/bus/pci/devices"):
+        d = "/sys/bus/pci/devices/" + dev
+        if sysfs.read(d + "/untrusted") == "1":
+            continue
+        cls = (sysfs.read(d + "/class") or "").lower()
+        if cls.startswith("0x0200"):
+            pci_nics.append({
+                "device": dev,
+                "class": cls,
+                "driver": sysfs.basename_of_link(d + "/driver"),
+            })
+    return {"nics": nics, "pci_nics": pci_nics}
 
 
 def _nfc_info():
@@ -223,9 +235,9 @@ def run(machine, options):
         checks.append(suite.row("platform.power_profiles", "skip", why, cell="power-profiles"))
         cells["power-profiles"] = suite.cell("skip", "untested", why, passive=True)
     else:
-        desc = "%s active=%s (%s)" % (pp["source"], pp.get("active") or "?", ", ".join(pp.get("profiles") or []))
+        desc = "%s active=%s (%s; read-only)" % (pp["source"], pp.get("active") or "?", ", ".join(pp.get("profiles") or []))
         checks.append(suite.row("platform.power_profiles", "pass", desc, cell="power-profiles"))
-        cells["power-profiles"] = suite.cell("pass", "working", desc, passive=True)
+        cells["power-profiles"] = suite.cell("pass", "partial", desc, passive=True)
 
     # 4. SDXC card reader
     sd, sderr = timed(_sdcard_info, timeout)
@@ -246,16 +258,16 @@ def run(machine, options):
             cells["sdcard"] = suite.cell("na", "na", "no SDXC card reader hardware", passive=True)
 
     # 5. Built-in wired Ethernet
-    nics, etherr = timed(_ethernet_info, timeout)
-    if etherr or nics is None:
+    eth, etherr = timed(_ethernet_info, timeout)
+    if etherr or eth is None:
         checks.append(suite.row("platform.ethernet", "warn", "Ethernet probe " + (etherr or "failed"), cell="ethernet"))
         cells["ethernet"] = suite.cell("warn", "partial", "Ethernet probe failed", passive=True)
     else:
-        details["ethernet"] = nics
-        if not nics:
-            checks.append(suite.row("platform.ethernet", "skip", "no built-in PCI wired Ethernet hardware", cell="ethernet"))
-            cells["ethernet"] = suite.cell("na", "na", "no built-in wired Ethernet hardware", passive=True)
-        else:
+        details["ethernet"] = eth
+        nics = eth["nics"]
+        pci_nics = eth["pci_nics"]
+        unbound_pci = [p for p in pci_nics if not p.get("driver")]
+        if nics and not unbound_pci:
             linked = [n for n in nics if n.get("linked")]
             n0 = linked[0] if linked else nics[0]
             spd = (", %d Mb/s" % n0["speed_Mbps"]) if n0.get("speed_Mbps") else ""
@@ -267,6 +279,14 @@ def run(machine, options):
                 desc = "%s present (%s), no carrier" % (n0["iface"], n0.get("driver") or "?")
                 checks.append(suite.row("platform.ethernet", "pass", desc, cell="ethernet"))
                 cells["ethernet"] = suite.cell("pass", "partial", desc, passive=True)
+        elif unbound_pci or pci_nics:
+            devs = ", ".join(p["device"] for p in (unbound_pci or pci_nics)[:4])
+            why = "built-in PCI Ethernet device(s) present (%s) but driver/netdev not bound" % devs
+            checks.append(suite.row("platform.ethernet", "fail", why, cell="ethernet"))
+            cells["ethernet"] = suite.cell("fail", "broken", why, passive=True)
+        else:
+            checks.append(suite.row("platform.ethernet", "skip", "no built-in PCI wired Ethernet hardware", cell="ethernet"))
+            cells["ethernet"] = suite.cell("na", "na", "no built-in wired Ethernet hardware", passive=True)
 
     # 6. NFC (Stockholm on SPMI)
     nfc, nfcerr = timed(_nfc_info, timeout)
@@ -277,7 +297,9 @@ def run(machine, options):
         details["nfc"] = nfc
         bound = [s for s in nfc["spmi"] if s.get("driver")]
         if nfc["nfc_class"] or bound:
-            desc = "NFC bound (%s)" % ", ".join(nfc["nfc_class"] + [s["driver"] for s in bound])
+            desc = "NFC bound (%s)" % ", ".join(
+                nfc["nfc_class"] + ["%s:%s" % (s["device"], s["driver"]) for s in bound]
+            )
             checks.append(suite.row("platform.nfc", "pass", desc + " (read-only)", cell="nfc"))
             cells["nfc"] = suite.cell("pass", "partial", desc + " (read-only)", passive=True)
         elif nfc["dt_nodes"] or nfc["spmi"]:
