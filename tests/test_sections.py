@@ -421,3 +421,66 @@ class TestColourTemperatureABI(Base):
         a = {"kernel": {}, "firmware": {}, "subsystems": {}, "sensors": ["iio/aop-sensors-als/in_cct_input"]}
         b = {"kernel": {}, "firmware": {}, "subsystems": {}, "sensors": ["iio/aop-sensors-als/in_colortemp_input"]}
         self.assertFalse([c for c in snapshot.diff(a, b) if c["section"] == "sensors"])
+
+
+class TestDcpMetadataExclusion(Base):
+    """Ensure DT metadata nodes (such as /chosen/aurora,t8122-clock-facts/{dcp,dcpext})
+    are not enumerated as DCP devices while real unbound DCP devices still fail."""
+
+    def _setup_two_bound_dcps(self):
+        subsystems._dmesg_cache.clear()
+        for k in ("emerg,alert,crit,err", "warn", "emerg,alert,crit,err,warn,notice,info"):
+            subsystems._dmesg_cache[k] = []
+        sections._MODALIAS.clear()
+        sections._cache.clear()
+        dt_root = os.path.join(self.root, "sys/firmware/devicetree/base")
+        drv = os.path.join(self.root, "sys/bus/platform/drivers/apple-dcp")
+        os.makedirs(drv, exist_ok=True)
+        devs = {}
+        for addr in ("28ec00000", "31ac00000"):
+            node = os.path.join(dt_root, "soc", "dcp@" + addr)
+            os.makedirs(node, exist_ok=True)
+            with open(os.path.join(node, "compatible"), "wb") as f:
+                f.write(b"apple,dcp\0")
+            with open(os.path.join(node, "apple,firmware-version"), "wb") as f:
+                f.write(b"27.2.0\0")
+            dev = os.path.join(self.root, "sys/bus/platform/devices", addr + ".dcp")
+            os.makedirs(dev, exist_ok=True)
+            os.symlink(node, os.path.join(dev, "of_node"))
+            os.symlink(drv, os.path.join(dev, "driver"))
+            devs[addr] = dev
+        return dt_root, devs
+
+    def _dcp_fails(self):
+        rows = [x for x in sections.display()["items"] if x["key"].startswith("dcp")]
+        return rows, {r["detail"].split()[0] for r in rows if r["level"] == "fail"}
+
+    def test_four_controlled_dcp_metadata_cases(self):
+        dt_root, devs = self._setup_two_bound_dcps()
+
+        # 1. Bound DCP devices only -> 2 ok rows, 0 failures.
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, set())
+
+        # 2. Add /chosen/aurora,t8122-clock-facts/{dcp,dcpext} metadata -> still 0 failures.
+        for name in ("dcp", "dcpext"):
+            os.makedirs(os.path.join(dt_root, "chosen", "aurora,t8122-clock-facts", name), exist_ok=True)
+        # Also add a non-/chosen bare metadata subnode without compatible or @addr.
+        os.makedirs(os.path.join(dt_root, "soc", "clock-facts", "dcp"), exist_ok=True)
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, set())
+
+        # 3. Unbind one real DCP device while metadata is present -> only real device fails.
+        os.unlink(os.path.join(devs["31ac00000"], "driver"))
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, {"soc/dcp@31ac00000"})
+
+        # 4. Remove /chosen metadata -> unbound real DCP device still fails identically.
+        os.rename(os.path.join(dt_root, "chosen"), os.path.join(self.root, "held-chosen"))
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, {"soc/dcp@31ac00000"})
+
