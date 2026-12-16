@@ -149,7 +149,19 @@ def run(machine, options):
         ped = display_mod._edid_summary(edid.edid(pblob)) if pblob else None
         kinfo = gates._kms_props_summary(kmap.get(panel["name"]))
         details["internal"] = dict(panel, edid=ped, kms=kinfo)
-        if panel.get("status") != "connected":
+        panel_disconnected = (panel.get("status") == "disconnected")
+        if panel_disconnected:
+            checks.append(suite.row(
+                "display.internal", "skip",
+                "%s no panel connected (status=disconnected)" % panel["name"],
+                cell="display",
+            ))
+            cells["display"] = suite.cell(
+                "skip", "untested",
+                "%s no panel connected (status=disconnected)" % panel["name"],
+                passive=True,
+            )
+        elif panel.get("status") != "connected":
             checks.append(suite.row("display.internal", "fail", "%s status is %s" % (panel["name"], panel.get("status")), cell="display"))
             cells["display"] = suite.cell("fail", "broken", "%s status %s" % (panel["name"], panel.get("status")), passive=True)
         elif not panel.get("modes") and not kinfo.get("active_mode"):
@@ -190,6 +202,12 @@ def run(machine, options):
                 "display.backlight", "pass",
                 "%s brightness=%s/%s bl_power=%s" % (
                     bl["device"], bl.get("brightness"), bl.get("max_brightness"), bl.get("bl_power")),
+                cell="display",
+            ))
+        elif panel_disconnected:
+            checks.append(suite.row(
+                "display.backlight", "skip",
+                "no panel connected (%s disconnected)" % panel["name"],
                 cell="display",
             ))
         else:
