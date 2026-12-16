@@ -18,7 +18,7 @@ import subprocess
 
 from . import audio, sysfs
 
-UNIT_RE = re.compile(r"^(aurora[-\w]*|speaker\w*|fprintd|iio-sensor-proxy|power-profiles-daemon|tuned|tuned-ppd|"
+UNIT_RE = re.compile(r"^(aurora[-\w]*|speaker[-\w]*|fprintd|iio-sensor-proxy|power-profiles-daemon|tuned|tuned-ppd|"
                      r"thermald|upower|bluetooth|NetworkManager|wpa_supplicant|iwd|gdm|sddm|greetd|"
                      r"systemd-backlight@.*|alsa-state|alsa-restore|asahi[-\w]*|macsmc[-\w]*|"
                      r"pipewire|pipewire-pulse|wireplumber|shairport-sync|nqptp)\.(service|socket|timer)$")

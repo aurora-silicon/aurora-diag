@@ -86,6 +86,21 @@ class SuiteAudioTest(unittest.TestCase):
         self.assertEqual(doc["result"], "fail")
         self.assertEqual(doc["cells"]["speakers"]["hv_state"], "broken")
 
+    def test_unit_re_matches_speakerguardd_v2_and_exec_condition_passes(self):
+        self.assertIsNotNone(services.UNIT_RE.match("speakerguardd-v2.service"))
+        self.assertIsNotNone(services.UNIT_RE.match("speakerguardd-v2-sleep.service"))
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        sg = {"v2": "inactive", "v2_graph": None, "v2_amps": None, "speakersafetyd": "inactive"}
+        units = [{"unit": "speakerguardd-v2.service", "active": "inactive", "result": "exec-condition"}]
+        with mock.patch.object(services, "speakerguardd", return_value=sg), \
+             mock.patch.object(services, "system_units", return_value=units):
+            doc = suite.run_suites(m, names=["audio"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
+        self.assertEqual(by["audio.speakerguardd_v2"]["level"], "pass")
+        self.assertEqual(doc["cells"]["speakers"]["hv_state"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main()
