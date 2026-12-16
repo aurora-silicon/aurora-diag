@@ -109,6 +109,9 @@ def _fmt_bytes(n):
         n /= 1024.0
 
 
+_DT_METADATA_ROOTS = frozenset({"chosen", "aliases", "reserved-memory", "__symbols__"})
+
+
 def _dt_nodes(pattern):
     """DT node paths (relative) whose name or compatible matches pattern."""
     rx = re.compile(pattern, re.I)
@@ -119,6 +122,8 @@ def _dt_nodes(pattern):
             return
         p = DT + ("/" + rel if rel else "")
         for e in sysfs.listdir(p):
+            if not rel and e in _DT_METADATA_ROOTS:
+                continue
             r = rel + "/" + e if rel else e
             if not sysfs.isdir(DT + "/" + r):
                 continue
@@ -947,7 +952,12 @@ def _dcp_nodes():
     in that order)."""
     from . import kms, subsystems
     rels = [n for n in sysfs.listdir(DT) if re.match(r"dcp(ext)?\d*@", n)]
-    rels += [n for n in _dt_nodes(r"^dcp(ext)?\d*$") if "/" in n and not n.endswith("piodma")]
+    rels += [
+        n for n in _dt_nodes(r"^dcp(ext)?\d*$")
+        if "/" in n
+        and not n.endswith("piodma")
+        and (sysfs.exists(DT + "/" + n + "/compatible") or "@" in os.path.basename(n))
+    ]
     order = kms.fdt_node_order()
     if order:
         pos = {p.lstrip("/"): i for i, p in enumerate(order)}
