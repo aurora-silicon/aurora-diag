@@ -88,7 +88,7 @@ def run(machine, options):
         details["dcp"] = dcp_info
         bound = [d for d in dcp_info["platform_dcp"] if d.get("driver")]
         unbound = [d for d in dcp_info["platform_dcp"] if not d.get("driver")]
-        apple_drm = [c for c in dcp_info["drm_cards"] if c.get("driver") in ("apple-drm", "appledrm")]
+        apple_drm = [c for c in dcp_info["drm_cards"] if c.get("driver") in ("apple-drm", "appledrm", "apple-dcp")]
         if bound:
             fws = sorted({d["firmware"] for d in bound if d.get("firmware")})
             fw_str = (", fw " + "/".join(fws)) if fws else ""

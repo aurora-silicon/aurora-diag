@@ -109,6 +109,38 @@ class SuiteDisplayTest(unittest.TestCase):
         self.assertEqual(doc["result"], "fail")
         self.assertEqual(doc["cells"]["display"]["hv_state"], "broken")
 
+    def test_t8152_iboot_apple_dcp_drm_card_passes(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j873g\x00apple,t8152\x00apple,arm-platform\x00")
+        _write(self.root, "/proc/device-tree/model", b"Apple Mac mini (M6)\x00")
+        _symlink(self.root, "/sys/class/drm/card0/device/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _symlink(self.root, "/sys/class/drm/card1/device/driver", "/sys/bus/platform/drivers/apple-dcp")
+        _symlink(self.root, "/sys/class/drm/card2/device/driver", "/sys/bus/platform/drivers/aurora-g18")
+        _write(self.root, "/sys/class/drm/card0-HDMI-A-1/status", "disconnected\n")
+        _write(self.root, "/sys/class/drm/card0-HDMI-A-1/enabled", "disabled\n")
+        _write(self.root, "/sys/class/drm/card0-HDMI-A-1/dpms", "Off\n")
+        _write(self.root, "/sys/class/drm/card0-HDMI-A-1/modes", "")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        self.assertEqual(doc["result"], "pass")
+        by = {c["name"]: c for c in doc["suites"]["display"]["checks"]}
+        self.assertEqual(by["display.dcp"]["level"], "pass")
+        self.assertIn("apple-dcp", by["display.dcp"]["reason"])
+        self.assertEqual(doc["cells"]["display"]["hv_state"], "na")
+
+    def test_gpu_only_drm_card_without_display_driver_still_fails(self):
+        _write(self.root, "/proc/device-tree/compatible", b"apple,j873g\x00apple,t8152\x00apple,arm-platform\x00")
+        _symlink(self.root, "/sys/class/drm/card0/device/driver", "/sys/bus/platform/drivers/aurora-g18")
+
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(gates, "_kms_connectors", return_value={}):
+            doc = suite.run_suites(m, names=["display"], redactor=red)
+        by = {c["name"]: c for c in doc["suites"]["display"]["checks"]}
+        self.assertEqual(by["display.dcp"]["level"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()
