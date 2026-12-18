@@ -62,6 +62,51 @@ class SuiteSleepTest(unittest.TestCase):
         self.assertEqual(doc["cells"]["s2idle"]["status"], "pass")
         self.assertEqual(doc["cells"]["deep-sleep"]["hv_state"], "untested")
 
+    def test_sleep_timeout_budget_covers_rtcwake(self):
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        seen_timeouts = []
+        real_timed = suite.timed
+
+        def capture_timed(fn, timeout, *args):
+            seen_timeouts.append(timeout)
+            return real_timed(fn, timeout, *args)
+
+        def fake_rtcwake(cmd, timeout=5.0, env=None):
+            _write(self.root, "/sys/power/suspend_stats/success", "3\n")
+            return 0, "", "", None
+
+        with mock.patch.object(suite, "timed", side_effect=capture_timed), \
+             mock.patch.object(suite, "run_cmd", side_effect=fake_rtcwake), \
+             mock.patch("os.geteuid", return_value=0):
+            doc = suite.run_suites(
+                m,
+                names=["sleep"],
+                options={"sleep": True, "sleep_mode": "s2idle", "sleep_seconds": 30},
+                redactor=red,
+            )
+
+        self.assertEqual(len(seen_timeouts), 1)
+        # rtcwake uses seconds + 45 (75s here); the suite wrapper must exceed it.
+        self.assertGreater(seen_timeouts[0], 30 + 45)
+        self.assertEqual(doc["result"], "pass")
+        self.assertEqual(doc["cells"]["s2idle"]["hv_state"], "working")
+
+    def test_sleep_rejects_nonpositive_seconds(self):
+        m = Machine()
+        red = privacy.Redactor([], [], [], [], uuids=True)
+        with mock.patch.object(suite, "run_cmd") as mcmd, \
+             mock.patch("os.geteuid", return_value=0):
+            doc = suite.run_suites(
+                m,
+                names=["sleep"],
+                options={"sleep": True, "sleep_mode": "s2idle", "sleep_seconds": 0},
+                redactor=red,
+            )
+        mcmd.assert_not_called()
+        by = {c["name"]: c for c in doc["suites"]["sleep"]["checks"]}
+        self.assertEqual(by["sleep.transition"]["level"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()

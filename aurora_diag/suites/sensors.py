@@ -83,13 +83,14 @@ def _power_supplies():
             # Skip peripheral batteries (e.g. Bluetooth keyboards/mice with scope=Device or hid-*).
             if scope == "device" or entry.startswith("hid-"):
                 continue
+            power_now = sysfs.read_int(d + "/power_now")
             batteries.append({
                 "name": entry,
                 "status": sysfs.read(d + "/status"),
                 "capacity": sysfs.read_int(d + "/capacity"),
                 "cycle_count": sysfs.read_int(d + "/cycle_count"),
                 "health": sysfs.read(d + "/health"),
-                "power_now_W": round(sysfs.read_int(d + "/power_now") / 1e6, 3) if sysfs.read_int(d + "/power_now") is not None else None,
+                "power_now_W": round(power_now / 1e6, 3) if power_now is not None else None,
             })
         elif ptype in ("Mains", "USB") or "ac" in entry.lower():
             ac.append({
