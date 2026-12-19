@@ -484,3 +484,66 @@ class TestDcpMetadataExclusion(Base):
         self.assertEqual(len(rows), 2)
         self.assertEqual(fails, {"soc/dcp@31ac00000"})
 
+
+class TestBatteryHealth(Base):
+    """Battery health prefers charge_full_nominal / charge_full_design (clamped to 100%)
+    and falls back cleanly to energy_full / energy_full_design then charge_full / charge_full_design."""
+
+    def _battery_detail(self, attrs):
+        b = "/sys/class/power_supply/macsmc-battery"
+        base = {"type": "Battery", "capacity": "80", "status": "Discharging", "cycle_count": "424"}
+        base.update(attrs)
+        for k, v in base.items():
+            w(self.root, b + "/" + k, str(v) + "\n", 0o444)
+        s = sections.power()
+        return next(i for i in s["items"] if i["key"] == "battery")["detail"]
+
+    def test_prefers_charge_full_nominal(self):
+        detail = self._battery_detail({
+            "charge_full_design": 4382000,
+            "charge_full": 3632000,
+            "charge_full_nominal": 3762000,
+            "energy_full_design": 49954800,
+            "energy_full": 41404800,
+        })
+        self.assertIn("health 85.9%", detail)
+
+    def test_clamps_above_100_percent(self):
+        detail = self._battery_detail({
+            "charge_full_design": 4629000,
+            "charge_full": 4500000,
+            "charge_full_nominal": 4700000,
+        })
+        self.assertIn("health 100.0%", detail)
+
+    def test_falls_back_to_energy_when_nominal_absent_or_nonpositive(self):
+        for nominal in (None, 0, -1000):
+            with self.subTest(nominal=nominal):
+                attrs = {
+                    "charge_full_design": 4382000,
+                    "charge_full": 3500000,
+                    "energy_full_design": 49954800,
+                    "energy_full": 41404800,
+                }
+                if nominal is not None:
+                    attrs["charge_full_nominal"] = nominal
+                detail = self._battery_detail(attrs)
+                self.assertIn("health 82.9%", detail)
+                p = os.path.join(self.root, "sys/class/power_supply/macsmc-battery/charge_full_nominal")
+                if os.path.exists(p):
+                    os.unlink(p)
+
+    def test_falls_back_to_charge_without_mixing_energy_and_charge_units(self):
+        detail = self._battery_detail({
+            "energy_full": 41404800,
+            "charge_full": 3632000,
+            "charge_full_design": 4382000,
+        })
+        self.assertIn("health 82.9%", detail)
+
+    def test_none_when_no_positive_pair(self):
+        detail = self._battery_detail({
+            "charge_full_nominal": 3762000,
+            "charge_full_design": 0,
+        })
+        self.assertIn("health None%", detail)
