@@ -563,6 +563,23 @@ def memory():
 
 # -- power and battery -----------------------------------------------------------
 
+def _battery_health(fields):
+    """Battery health (%) matching UPower: prefer charge_full_nominal / charge_full_design."""
+    def pos(key):
+        val = (fields.get(key) or {}).get("value")
+        return val if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0 else None
+
+    for full_k, design_k in (
+        ("charge_full_nominal", "charge_full_design"),
+        ("energy_full", "energy_full_design"),
+        ("charge_full", "charge_full_design"),
+    ):
+        full, design = pos(full_k), pos(design_k)
+        if full is not None and design is not None:
+            return round(min(100.0, 100.0 * full / design), 1)
+    return None
+
+
 def power(readings=None):
     from . import sources
     rs = readings if readings is not None else sources.collect(["power_supply", "hwmon"])
@@ -575,8 +592,7 @@ def power(readings=None):
     if bat:
         f = supplies[bat]
         v = lambda k: (f.get(k) or {}).get("value")
-        full, design = v("energy_full") or v("charge_full"), v("energy_full_design") or v("charge_full_design")
-        health = round(100.0 * full / design, 1) if isinstance(full, (int, float)) and design else None
+        health = _battery_health(f)
         items.append(item("battery", "ok", "%s%% %s, %s cycles, health %s%%" % (v("capacity"), v("status"), v("cycle_count"), health)))
     else:
         items.append(item("battery", "absent", "no power_supply of type Battery (desktop, or the SMC battery driver is not bound)"))
