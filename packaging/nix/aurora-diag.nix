@@ -1,6 +1,6 @@
 # Overlay entry for nixos-aurora (overlay.nix), next to the other pinned
 # packages. Opt-in: add pkgs.aurora-diag to environment.systemPackages.
-{ stdenvNoCC, python3, makeWrapper, alsa-utils, glib, vulkan-tools, mesa-demos, libglvnd, lib, src, version }:
+{ stdenvNoCC, python3, makeWrapper, alsa-utils, glib, vulkan-tools, wayland-utils, mesa-demos, libglvnd, lib, src, version }:
 let
   py = python3.withPackages (ps: [ ps.textual ]);
 in
@@ -16,7 +16,7 @@ stdenvNoCC.mkDerivation {
     make install DESTDIR=$out PREFIX=
     substituteInPlace $out/bin/aurora-diag --replace-fail "#!/usr/bin/python3 -I" "#!${py.interpreter} -I"
     wrapProgram $out/bin/aurora-diag \
-      --prefix PATH : ${lib.makeBinPath [ alsa-utils glib vulkan-tools mesa-demos ]} \
+      --prefix PATH : ${lib.makeBinPath [ alsa-utils glib vulkan-tools wayland-utils mesa-demos ]} \
       --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath [ libglvnd ]}
     substituteInPlace $out/bin/aurora-panic-log --replace-fail "#!/usr/bin/python3 -I" "#!${py.interpreter} -I"
   '';

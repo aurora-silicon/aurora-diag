@@ -452,10 +452,12 @@ def gpu(slow=None):
     slow = slow or {}
     vk = slow.get("vulkan") or {}
     api = []
+    if isinstance(vk, dict) and "VK_EXT_swapchain_colorspace" in vk:
+        api.append(["vulkan", "VK_EXT_swapchain_colorspace", vk["VK_EXT_swapchain_colorspace"]])
     for d in vk.get("devices", []) if isinstance(vk, dict) else []:
         if "CPU" in (d.get("deviceType") or ""):
             continue
-        for k in ("deviceName", "driverName", "driverID", "driverInfo", "driverVersion", "apiVersion", "conformanceVersion", "extension_count"):
+        for k in ("deviceName", "driverName", "driverID", "driverInfo", "driverVersion", "apiVersion", "conformanceVersion", "extension_count", "VK_EXT_hdr_metadata"):
             api.append(["vulkan", k, d.get(k)])
     gl = slow.get("gl") or {}
     for a in ("gl_core", "gl_compat", "gles"):
@@ -1115,7 +1117,7 @@ def display():
                                                                  ", ".join("%g" % r for r in rates[:12]))])
             elif modes:
                 rows.append(["modes", "%d (%s)" % (len(modes), ", ".join(modes[:6]))])
-            for pn in ("vrr_capable", "Colorspace", "HDR_OUTPUT_METADATA", "max bpc", "link-status", "non-desktop", "content type", "Broadcast RGB", "scaling mode", "panel orientation"):
+            for pn in ("vrr_capable", "Colorspace", "HDR_OUTPUT_METADATA", "PQ_REFERENCE_LUMINANCE", "max bpc", "link-status", "non-desktop", "content type", "Broadcast RGB", "scaling mode", "panel orientation"):
                 if pn in props:
                     p = props[pn]
                     val = p["value"]

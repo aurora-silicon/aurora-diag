@@ -12,6 +12,7 @@ Requires: python3
 Recommends: alsa-utils
 Recommends: python3-textual
 Recommends: vulkan-tools
+Recommends: wayland-utils
 Recommends: mesa-demos
 Recommends: iw
 Recommends: smartmontools

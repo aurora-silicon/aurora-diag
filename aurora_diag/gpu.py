@@ -494,6 +494,18 @@ def _parse_summary(text):
     return inst, [d for d in devs if "_instance" not in d]
 
 
+def _swapchain_colorspace(text):
+    """Check only the instance list, excluding layers and device extensions."""
+    section = re.search(r"^Instance Extensions:\s*count\s*=\s*(\d{1,10})\s*$", text, re.MULTILINE)
+    if not section:
+        return None
+    block = text[section.end():].split("Layers:", 1)[0].split("Devices:", 1)[0]
+    names = re.findall(r"^[ \t]*(VK_\w+)\s*:\s*extension revision\s+\d+", block, re.MULTILINE)
+    if len(names) != int(section.group(1)):
+        return None
+    return "VK_EXT_swapchain_colorspace" in names
+
+
 def _parse_heaps(text):
     """memoryHeaps of each device from vulkaninfo's text output."""
     per_dev = []
@@ -530,6 +542,7 @@ def vulkan():
         return {"error": "vulkaninfo --summary failed: %s" % (err.strip()[-300:])}
     inst, devs = _parse_summary(out)
     res = {"instance_version": inst, "devices": [],
+           "VK_EXT_swapchain_colorspace": _swapchain_colorspace(out) if rc == 0 else None,
            "loader_warnings": sorted({l.strip() for l in err.splitlines() if "Loader Message" in l})[:10]}
     rc, full, _ = _run(["vulkaninfo"], env=env)
     heaps = _parse_heaps(full or "")
@@ -538,6 +551,7 @@ def vulkan():
                                      "deviceID", "driverID", "driverName", "driverInfo", "conformanceVersion",
                                      "deviceUUID", "driverUUID")}
         dev["index"] = d["index"]
+        dev["VK_EXT_hdr_metadata"] = None
         if i < len(heaps):
             dev["memory_heaps"] = heaps[i]["heaps"]
             dev["memory_type_count"] = heaps[i]["type_count"]
@@ -582,6 +596,7 @@ def _profile_summary(prof):
     formats = _as_dict(cap.get("formats"))
     out = {
         "extension_count": len(exts),
+        "VK_EXT_hdr_metadata": "VK_EXT_hdr_metadata" in exts if isinstance(cap.get("extensions"), dict) else None,
         "extensions": sorted(exts),
         "features_enabled": on,
         "features_total": total,
