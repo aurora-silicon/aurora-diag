@@ -139,6 +139,8 @@ def is_agx(dev):
 
 
 def matches_client(dev, driver):
+    if not driver:
+        return False
     # fdinfo reports the DRM name even when the render node cannot be opened.
     return (driver == dev.get("driver") or driver == (dev.get("kernel_driver") or {}).get("name")
             or (dev.get("driver") == "drm_aurora" and driver == "aurora-agx"))

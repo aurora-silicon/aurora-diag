@@ -32,6 +32,16 @@ class SuiteGpuTest(unittest.TestCase):
         sysfs.ROOT = self._old_root
         self._tmp.cleanup()
 
+    def test_clients_without_a_driver_do_not_match(self):
+        dev = {"path": "/sys/devices/gpu", "driver": "drm_aurora"}
+        self.assertFalse(gpu_mod.matches_client(dev, None))
+        self.assertFalse(gpu_mod.matches_client({"driver": ""}, ""))
+        clients = [{"drm-engine-render": "100 ns"}, {"drm-driver": "", "drm-engine-render": "200 ns"}]
+        with mock.patch.object(gpu_mod, "fdinfo_clients", return_value=clients):
+            sample = gates._gpu_sample(dev)
+        self.assertEqual(sample["client_count"], 0)
+        self.assertEqual(sample["total_engine_ns"], 0)
+
     def test_drm_aurora_with_an_external_gpu_first(self):
         dev = "/sys/devices/platform/drm_aurora"
         for n, drv in (("renderD128", "amdgpu"), ("renderD129", "drm_aurora")):

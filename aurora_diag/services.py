@@ -57,7 +57,8 @@ def gpu_ready(timeout=3):
     active, result = u.get("ActiveState"), u.get("Result")
     parts = ["%s/%s, %s, %s" % (active, u.get("SubState"), u.get("UnitFileState"), result)]
     failed = active == "failed" or result not in (None, "", "success")
-    warn = active != "active" or u.get("UnitFileState") in ("disabled", "masked", "masked-runtime")
+    # A display manager can pull in a disabled unit through a Wants= drop-in.
+    warn = active != "active" or u.get("UnitFileState") in ("masked", "masked-runtime")
 
     # systemd resolves display-manager.service to the canonical unit name.
     dm = dict(line.split("=", 1) for line in manager.splitlines() if "=" in line)

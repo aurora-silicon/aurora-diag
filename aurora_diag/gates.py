@@ -168,7 +168,7 @@ def _gpu_sample(dev):
     engines_ns = {}
     matched = 0
     for c in clients:
-        if drv and c.get("drm-driver") and not gpu.matches_client(dev, c["drm-driver"]):
+        if not gpu.matches_client(dev, c.get("drm-driver")):
             continue
         matched += 1
         for k, v in c.items():
