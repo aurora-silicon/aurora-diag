@@ -81,14 +81,16 @@ def _failed_units(timeout):
 
 def _kernel_log(timeout):
     rc, out, _, cmd_err = suite.run_cmd(["dmesg", "--notime"], timeout=timeout)
-    if cmd_err is None and rc == 0:
+    if cmd_err is None and rc == 0 and out.strip():
         return out.splitlines(), None
     rc2, out2, _, cmd_err2 = suite.run_cmd(
-        ["journalctl", "-k", "-b", "0", "--no-pager", "-o", "cat"],
+        ["journalctl", "-k", "-b", "0", "--no-pager", "-q", "-o", "cat"],
         timeout=timeout,
     )
     if cmd_err2 is None and rc2 == 0:
-        return out2.splitlines(), None
+        if out2.strip():
+            return out2.splitlines(), None
+        return None, "no kernel messages available for this boot"
     return None, "dmesg/journalctl unreadable (needs root)"
 
 
