@@ -43,13 +43,16 @@ class SuiteBootTest(unittest.TestCase):
         sysfs.ROOT = self._old_root
         self._tmp.cleanup()
 
-    def _mock_cmd(self, failed_out="", dmesg_out="Linux version 7.3.0-aurora\n", rc_failed=0, rc_dmesg=0):
+    def _mock_cmd(self, failed_out="", dmesg_out="Linux version 7.3.0-aurora\n",
+                  rc_failed=0, rc_dmesg=0, journal_out=None):
         def fake_run(cmd, timeout=5.0, env=None):
             if cmd[0] == "systemctl":
                 return rc_failed, failed_out, "", None
             if cmd[0] == "dmesg":
                 return rc_dmesg, dmesg_out, "", None
             if cmd[0] == "journalctl":
+                if journal_out is not None:
+                    return 0, journal_out, "", None
                 return rc_dmesg, dmesg_out, "", None
             return None, "", "", "command not found: %s" % cmd[0]
         return fake_run
@@ -123,6 +126,20 @@ class SuiteBootTest(unittest.TestCase):
         self.assertEqual(doc["cells"]["boot"]["status"], "pass")
         self.assertEqual(doc["cells"]["boot"]["hv_state"], "working")
         self.assertEqual(doc["cells"]["boot"]["suite"], "boot")
+
+    def test_empty_kernel_log_is_not_a_clean_scan(self):
+        for dmesg_rc, journal, level in (
+            (1, "", "skip"),
+            (0, "BUG: kernel NULL pointer dereference\n", "fail"),
+        ):
+            with self.subTest(dmesg_rc=dmesg_rc):
+                fake = self._mock_cmd(rc_dmesg=dmesg_rc, dmesg_out="", journal_out=journal)
+                with mock.patch.object(suite, "run_cmd", side_effect=fake):
+                    doc = boot.run(Machine(), {})
+                row = next(c for c in doc["checks"] if c["name"] == "boot.oops")
+                self.assertEqual(row["level"], level)
+                self.assertEqual(doc["details"]["kernel_log"]["readable"], bool(journal))
+                self.assertNotIn("oops=0", doc["cells"]["boot"]["summary"])
 
     def test_boot_failed_units_and_severe_taint_fail(self):
         _write(self.root, "/proc/sys/kernel/tainted", "128\n")  # bit 7: D (BUG/Oops)
