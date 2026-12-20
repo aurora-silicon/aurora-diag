@@ -36,16 +36,18 @@ def _run(cmd, timeout=10):
 
 
 GPU_READY = "aurora-gpu-ready.service"
+DISPLAY_MANAGERS = ("display-manager.service", "greetd.service", "plasmalogin.service")
 
 
 def gpu_ready(timeout=3):
     """One boot diagnostic. The helper deliberately exits zero on timeout."""
     props = ("Id,LoadState,UnitFileState,ActiveState,SubState,Result,Before,After,"
              "ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic")
-    _, out = _run(["systemctl", "show", "--no-pager", "-p", props, GPU_READY, "display-manager.service"],
+    _, out = _run(["systemctl", "show", "--no-pager", "-p", props, GPU_READY, *DISPLAY_MANAGERS],
                   timeout=timeout)
-    unit, _, manager = out.strip().partition("\n\n")
-    u = dict(line.split("=", 1) for line in unit.splitlines() if "=" in line)
+    blocks = [dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+              for block in out.strip().split("\n\n") if block.strip()]
+    u = blocks[0] if blocks else {}
     if u.get("Id") != GPU_READY:
         return "skip", "systemd status unavailable"
     load = u.get("LoadState")
@@ -61,25 +63,66 @@ def gpu_ready(timeout=3):
     warn = active != "active" or u.get("UnitFileState") in ("masked", "masked-runtime")
 
     # systemd resolves display-manager.service to the canonical unit name.
-    dm = dict(line.split("=", 1) for line in manager.splitlines() if "=" in line)
-    targets = {"display-manager.service", "greetd.service", "plasmalogin.service"}
-    if dm.get("LoadState") == "loaded":
-        targets = {"display-manager.service", dm.get("Id")}
-    before = sorted(targets.intersection(u.get("Before", "").split()))
-    parts.append("before " + ", ".join(before) if before else "missing display manager ordering")
+    # Direct display managers (plasmalogin.service, greetd.service) can run
+    # without a display-manager.service alias.
+    dms = blocks[1:]
+    dm_alias = dms[0] if dms and dms[0].get("LoadState") == "loaded" else None
+    active_dms = []
+    seen_ids = set()
+    if dm_alias is not None:
+        active_dms.append(dm_alias)
+        if dm_alias.get("Id"):
+            seen_ids.add(dm_alias["Id"])
+    for cand in dms[1:]:
+        if cand.get("LoadState") != "loaded":
+            continue
+        cid = cand.get("Id")
+        if cid and cid in seen_ids:
+            continue
+        c_start = cand.get("ExecMainStartTimestampMonotonic", "")
+        started = c_start.isdigit() and int(c_start) > 0
+        c_active = cand.get("ActiveState", "")
+        c_enabled = cand.get("UnitFileState", "")
+        if started or c_active not in ("", "inactive") or c_enabled in ("enabled", "enabled-runtime", "linked", "linked-runtime"):
+            active_dms.append(cand)
+            if cid:
+                seen_ids.add(cid)
+
+    before_units = set(u.get("Before", "").split())
+    if active_dms:
+        targets = set()
+        if dm_alias is not None:
+            targets.add("display-manager.service")
+            if dm_alias.get("Id"):
+                targets.add(dm_alias["Id"])
+        for cand in active_dms:
+            if cand is not dm_alias and cand.get("Id"):
+                targets.add(cand["Id"])
+        missing_dm = any(
+            not (({"display-manager.service", cand.get("Id")} if cand is dm_alias else {cand.get("Id")}) & before_units)
+            for cand in active_dms
+        )
+        before = sorted(targets.intersection(before_units))
+    else:
+        targets = set(DISPLAY_MANAGERS)
+        before = sorted(targets.intersection(before_units))
+        missing_dm = not before
+    parts.append("before " + ", ".join(before) if before and not missing_dm else "missing display manager ordering")
     firmware = "aurora-vendor-firmware.service" in u.get("After", "").split()
     if not firmware:
         parts.append("missing After=aurora-vendor-firmware.service")
-    warn = warn or not before or not firmware
+    warn = warn or missing_dm or not firmware
 
     start = u.get("ExecMainStartTimestampMonotonic", "")
     end = u.get("ExecMainExitTimestampMonotonic", "")
     if start.isdigit() and end.isdigit() and 0 < int(start) <= int(end):
         parts.append("%.3f s" % ((int(end) - int(start)) / 1e6))
-        dm_start = dm.get("ExecMainStartTimestampMonotonic", "")
-        if dm_start.isdigit() and 0 < int(dm_start) < int(end):
-            parts.append("display manager started before GPU wait finished")
-            warn = True
+        for cand in active_dms:
+            dm_start = cand.get("ExecMainStartTimestampMonotonic", "")
+            if dm_start.isdigit() and 0 < int(dm_start) < int(end):
+                parts.append("display manager started before GPU wait finished")
+                warn = True
+                break
     rc, log = _run(["journalctl", "-b", "-u", GPU_READY, "--no-pager", "-q", "-o", "cat", "-n", "30"],
                    timeout=timeout)
     wait = re.search(r"^aurora-gpu-ready: timed out after ([0-9.]+)s waiting for Apple GPU render node", log, re.M)
