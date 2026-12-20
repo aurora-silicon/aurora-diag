@@ -35,6 +35,54 @@ def connectors():
     return out
 
 
+def status_connectors():
+    """Join sysfs to a single KMS snapshot per card, without exporting EDID blobs."""
+    from . import kms, probe
+
+    rows = connectors()
+    cards = {}
+    for row in rows:
+        card, name = row["name"].split("-", 1)
+        if not re.fullmatch(r"card\d+", card):
+            continue
+        if card not in cards:
+            state, error = probe.timed(kms.card_state, 3, "/dev/dri/" + card)
+            cards[card] = {"error": error} if error else state
+        state = cards[card]
+        conn = next((c for c in state.get("connectors", []) if c.get("name") == name), None)
+        if not conn:
+            row["kms_error"] = state.get("error") or "connector unavailable"
+            continue
+        props = conn["props"]
+        row["color_properties"] = {
+            k: props[k] for k in ("Colorspace", "max bpc", "HDR_OUTPUT_METADATA", "PQ_REFERENCE_LUMINANCE")
+            if k in props
+        }
+        if "HDR_OUTPUT_METADATA" in props:
+            row["hdr_output_metadata"] = conn.get("hdr_output_metadata")
+    return rows
+
+
+def wayland_color():
+    """Report registry versions only. Never log output names or session details."""
+    if sysfs.ROOT != "/" or not os.environ.get("WAYLAND_DISPLAY"):
+        return {"error": "no Wayland session"}
+    try:
+        result = subprocess.run(["wayland-info"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", timeout=3, env=dict(os.environ, LC_ALL="C"))
+    except FileNotFoundError:
+        return {"error": "wayland-info is not installed (wayland-utils)"}
+    except subprocess.TimeoutExpired:
+        return {"error": "wayland-info timed out"}
+    except OSError:
+        return {"error": "cannot run wayland-info"}
+    interfaces = dict(re.findall(r"^interface:\s*'([a-zA-Z0-9_]+)',\s*version:\s*(\d{1,10})\b",
+                                 result.stdout, re.MULTILINE))
+    if result.returncode or not interfaces:
+        return {"error": "Wayland registry unavailable"}
+    return {name: int(interfaces.get(name, 0)) for name in ("wp_color_manager_v1", "xx_color_manager_v4")}
+
+
 def internal():
     return next((c for c in connectors() if "eDP" in c["name"]), None)
 

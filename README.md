@@ -309,6 +309,19 @@ A machine whose device tree is not an Apple silicon one is read only unless you 
 
 **Trackpad click.** `haptic set PRESS RELEASE` changes the strength byte of the actuator's feature reports 0x22 and 0x23 live, on any HID device named as an actuator (MTP and SPI trackpads).
 
+**HDR and color management.** Run `aurora-diag display status` from your Wayland session.
+Each connector's `color_properties` lists the available KMS values and ranges.
+A zero `HDR_OUTPUT_METADATA` blob ID means no metadata is set. A nonzero ID
+can have a decoded `hdr_output_metadata` entry. The `max bpc` setting limits
+the link depth and does not measure it. With `wayland-info` (wayland-utils),
+`wayland_color` reports the advertised protocol versions, with zero for an
+absent global. A failed probe reports an error instead.
+
+`aurora-diag gpu` reports `VK_EXT_swapchain_colorspace` for the Vulkan instance
+and `VK_EXT_hdr_metadata` for each device with a profile. A null result means
+the probe lacked evidence. These are headless extension queries. Confirming
+HDR presentation still requires a surface on the selected output.
+
 **Notch.** appledrm decides the notch when the DCP probes, so `display notch` takes effect from the next boot and the tool says so.
 
 ## Logs

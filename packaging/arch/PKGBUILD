@@ -10,6 +10,7 @@ depends=('python')
 optdepends=('alsa-utils: ALSA control readout'
             'python-textual: the dashboard'
             'vulkan-tools: Vulkan report (vulkaninfo)'
+            'wayland-utils: Wayland color management (wayland-info)'
             'mesa-utils: eglinfo and glxinfo summaries'
             'glib2: Mutter power save through gdbus'
             'iw: Wi-Fi link, band and regulatory domain'

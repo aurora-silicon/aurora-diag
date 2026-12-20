@@ -269,7 +269,8 @@ def cmd_haptic(args, m):
 def cmd_display(args, m):
     c = args.d_cmd
     if c in (None, "status"):
-        report(args, {"connectors": display.connectors(), "notch": display.notch_status(),
+        report(args, {"connectors": display.status_connectors(), "wayland_color": display.wayland_color(),
+                      "notch": display.notch_status(),
                       "backlight": display.brightness_path()})
     elif c == "notch":
         if args.state == "status":
