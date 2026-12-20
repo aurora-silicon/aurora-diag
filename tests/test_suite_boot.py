@@ -66,7 +66,10 @@ class SuiteBootTest(unittest.TestCase):
             ("Before=gdm.service", "Before=", "warn", "missing display manager ordering"),
             ("aurora-vendor-firmware.service", "", "warn", "missing After="),
             ("1600000", "1200000", "warn", "started before"),
-            ("enabled", "disabled", "warn", "disabled"),
+            ("enabled", "disabled", "pass", "disabled"),
+            ("enabled", "masked", "warn", "masked"),
+            ("enabled", "masked-runtime", "warn", "masked-runtime"),
+            ("enabled\nActiveState=active", "disabled\nActiveState=inactive", "warn", "inactive"),
             ("ActiveState=active", "ActiveState=failed", "fail", "failed"),
             ("LoadState=loaded", "LoadState=not-found", "skip", "not installed"),
         ):
@@ -78,7 +81,7 @@ class SuiteBootTest(unittest.TestCase):
 
     def test_gpu_ready_timeout_despite_success(self):
         log = "aurora-gpu-ready: timed out after 25s waiting for Apple GPU render node; continuing boot\n"
-        self.systemd.side_effect = [(0, self.READY), (0, log)] * 2
+        self.systemd.side_effect = [(0, self.READY.replace("enabled", "disabled")), (0, log)] * 2
         with mock.patch.object(suite, "run_cmd", side_effect=self._mock_cmd()):
             doc = boot.run(Machine(), {})
         row = next(c for c in doc["checks"] if c["name"] == "boot.gpu_ready")
