@@ -29,6 +29,10 @@ class FlatpakTests(unittest.TestCase):
         self.assertEqual(doc["exit"], 0)
         self.assertIn("--device=dri", run.call_args.args[0])
 
+    def test_aurora_agx_renderer(self, uid):
+        for renderer, expected in (("aurora-agx", 0), ("aurora-agx (llvmpipe)", 2)):
+            self.assertEqual(self.run_probe(gles={"renderer": renderer})[0]["exit"], expected)
+
     def test_software_or_stock_mesa_fails(self, uid):
         for update in (dict(gl_core={"renderer": "llvmpipe"}), dict(gles=None),
                        dict(aurora_gallium=False), dict(aurora_egl=False),

@@ -12,7 +12,7 @@ from ..probe import timed
 NAME = "gpu"
 ORDER = 30
 TITLE = "GPU"
-DESCRIPTION = "GPU kernel driver binding, OPP table, Vulkan/GL API probes, and bounded smoke test"
+DESCRIPTION = "GPU binding, memory and AGX stats, OPP table, Vulkan/GL probes, and bounded smoke test"
 CELLS = ("gpu",)
 
 
@@ -97,12 +97,21 @@ def run(machine, options):
         cells = {"gpu": suite.cell("fail", "broken", "no DRM render device bound", passive=True)}
         return {"checks": checks, "cells": cells, "details": details}
 
-    primary = next((d for d in gs if (d.get("driver") or "").startswith(("aurora", "asahi"))), gs[0])
+    primary = next((d for d in gs if gpu_mod.is_agx(d)), gs[0])
     checks.append(suite.row(
         "gpu.driver", "pass",
         "%d render device(s): %s" % (len(gs), ", ".join("%s (%s)" % (d.get("driver") or "?", d.get("render_node") or "?") for d in gs)),
         cell="gpu",
     ))
+
+    for attr, level, reason in gpu_mod.agx_checks(primary):
+        checks.append(suite.row("gpu." + attr, level, reason, cell="gpu"))
+    if gpu_mod.is_agx(primary):
+        libs = details["aurora_libraries"] = gpu_mod.aurora_libraries()
+        for name, prefix in (("vulkan", "libvulkan_"), ("vaapi", "aurora-agx_drv_video.so")):
+            found = [lib for lib in libs if lib.startswith(prefix)]
+            checks.append(suite.row("gpu.library." + name, "pass" if found else "skip",
+                                    ", ".join(found) or "no matching library in standard paths", cell="gpu"))
 
     opp, oerr = timed(gpu_mod.opp_table_hz, min(timeout, 5.0), primary["path"])
     if oerr:
@@ -129,6 +138,9 @@ def run(machine, options):
             checks.append(suite.row("gpu.vulkan", lvl, "vulkaninfo: " + err_msg[:120], cell="gpu"))
         else:
             hw = [d for d in vk.get("devices", []) if "CPU" not in (d.get("deviceType") or "")]
+            if gpu_mod.is_agx(primary):
+                hw.sort(key=lambda d: not ("apple" in (d.get("deviceName") or "").lower()
+                                           or "borealis" in (d.get("driverName") or "").lower()))
             details["vulkan"] = [
                 {k: d.get(k) for k in ("deviceName", "driverName", "apiVersion", "conformanceVersion")}
                 for d in hw

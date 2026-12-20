@@ -131,6 +131,59 @@ def gpus():
     return [d for d in drm_devices().values() if d["has_render"]]
 
 
+def is_agx(dev):
+    """The platform driver and DRM_IOCTL_VERSION need not use the same name."""
+    driver = dev.get("driver") or ""
+    return (driver == "drm_aurora" or driver.startswith(("aurora", "asahi"))
+            or (dev.get("kernel_driver") or {}).get("name") == "aurora-agx")
+
+
+def matches_client(dev, driver):
+    # fdinfo reports the DRM name even when the render node cannot be opened.
+    return (driver == dev.get("driver") or driver == (dev.get("kernel_driver") or {}).get("name")
+            or (dev.get("driver") == "drm_aurora" and driver == "aurora-agx"))
+
+
+def agx_checks(dev):
+    """Bounded sysfs probes shared by check and suite gpu, including --no-api."""
+    if not is_agx(dev):
+        return
+    node = dev.get("render_node")
+    if node and not sysfs.exists(node):
+        yield "render_node", "fail", "%s registered in sysfs but missing from /dev/dri" % node
+    for attr in ("gpu_memory", "agx_stats"):
+        path = dev["path"] + "/" + attr
+        if not sysfs.exists(path):
+            yield attr, "warn" if dev.get("driver") == "drm_aurora" else "skip", "%s not exposed" % path
+            continue
+        text = sysfs.read_timeout(path, timeout=1)
+        if text is None:
+            yield attr, "warn", "%s unreadable or timed out" % path
+            continue
+        kv = _kv(text)
+        if attr == "gpu_memory":
+            fields = ("user_resident", "user_committed", "user_unreclaimable", "kernel_resident", "limit")
+            parts = ["%s %.1f MiB" % (key, kv[key] / 2**20) for key in fields
+                     if isinstance(kv.get(key), int) and kv[key] >= 0]
+        else:
+            parts = []
+            status, util = kv.get("utilisation_status"), kv.get("util_device_percent")
+            if status == "valid" and isinstance(util, (float, int)) and 0 <= util <= 100:
+                parts.append("%g%% busy" % util)
+            elif status in ("stale", "unavailable", "unsupported"):
+                parts.append("utilisation " + status)
+            elif status is not None:
+                yield attr, "warn", "%s invalid utilisation sample" % path
+                continue
+            for key in ("busy_ns", "pstate", "achieved_frequency_hz", "utilisation_samples"):
+                if isinstance(kv.get(key), int) and kv[key] >= 0:
+                    parts.append("%s %d" % (key, kv[key]))
+        if parts:
+            yield attr, "pass", ", ".join(parts)
+        else:
+            yield attr, "warn", "%s has no recognised readings" % path
+
+
 # Driver attributes in the device directory that are not the driver's own.
 _GENERIC = {"driver", "driver_override", "modalias", "uevent", "of_node", "subsystem", "power",
             "drm", "waiting_for_supplier", "consumers", "suppliers"}
@@ -188,10 +241,10 @@ def utilisation(dev, stats):
     prev = _busy.get(key)
     if prev is None:
         time.sleep(0.2)
-        again = _kv(sysfs.read(dev["path"] + "/agx_stats"))
+        again = _kv(sysfs.read_timeout(dev["path"] + "/agx_stats", timeout=1))
         prev = (now, first)
         now = time.monotonic_ns()
-        busy = again.get("busy_ns", first)
+        busy = again.get("busy_ns")
         if isinstance(busy, bool) or not isinstance(busy, int):
             return None
     else:
@@ -378,7 +431,7 @@ def readings(live_only=False):
             out.append(_reading("%s.temp.%s" % (pre, lab.replace(" ", "_")), "temp", t, "C", lab, dev=name))
         if not live_only:
             for p in per_process():
-                if p["driver"] != dev["driver"]:
+                if not matches_client(dev, p["driver"]):
                     continue
                 out.append(_reading("%s.client.%s-%d" % (pre, p["comm"], p["pid"]), "client",
                                     round(p["resident_KiB"] / 1024.0, 1), "MiB",
@@ -589,6 +642,18 @@ def zink_forced():
     return out
 
 
+def aurora_libraries():
+    """Installed loader files, independent of which GPU the desktop selected."""
+    files = {}
+    for lib in ("libvulkan_aurora.so", "libvulkan_asahi.so", "dri/aurora-agx_drv_video.so"):
+        for directory in ("/usr/lib", "/usr/lib64", "/usr/lib/aarch64-linux-gnu", "/run/opengl-driver/lib"):
+            path = directory + "/" + lib
+            if os.path.isfile(sysfs.root(path)):
+                files[os.path.basename(lib)] = path
+                break
+    return files
+
+
 def mesa():
     """Installed Mesa: the Vulkan ICDs and the packages that own them."""
     icds = []
@@ -620,7 +685,7 @@ def mesa():
             pkgs[lib] = o.strip()
     if not owner_of and os.path.isdir("/run/opengl-driver"):
         pkgs["/run/opengl-driver"] = os.path.realpath("/run/opengl-driver")
-    return {"vulkan_icds": icds, "packages": pkgs}
+    return {"vulkan_icds": icds, "packages": pkgs, "aurora_libraries": aurora_libraries()}
 
 
 def api_readings(vk=None, gli=None):

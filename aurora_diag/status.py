@@ -262,6 +262,11 @@ def services_rows():
             rows.append({"unit": "speaker protection", "level": lvl, "detail": det})
     units, err = timed(services.system_units, 8)
     for u in units or []:
+        if u["unit"] == services.GPU_READY:
+            level, reason = services.gpu_ready()
+            if level != "skip":
+                rows.append({"unit": u["unit"], "level": "ok" if level == "pass" else level, "detail": reason})
+                continue
         name = u["unit"].rsplit(".", 1)[0]
         if name not in SERVICES and not (name.startswith("aurora-") and u["active"] == "failed"):
             continue
@@ -330,6 +335,8 @@ def text(doc):
     pk = mesa.get("packages") if isinstance(mesa, dict) else None
     if pk:
         _line(L, "mesa", ", ".join(sorted({str(v) for v in pk.values()}))[:120])
+    if isinstance(mesa, dict) and mesa.get("aurora_libraries"):
+        _line(L, "GPU libraries", ", ".join(mesa["aurora_libraries"]))
     _line(L, "aurora-diag", sw.get("aurora_diag"))
     L += ["", "Hardware  (reported: the kernel exposes it; working: bound, no kernel error, readings or devices present)"]
     L.append("  %-8s %-30s %-8s %-8s %-20s %s" % ("state", "block", "reported", "working", "firmware", "detail"))

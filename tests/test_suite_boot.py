@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from aurora_diag import cli, privacy, suite, suites, sysfs
+from aurora_diag import cli, privacy, services, status, suite, suites, sysfs
 from aurora_diag.machine import Machine
 from aurora_diag.suites import boot
 
@@ -35,6 +35,10 @@ class SuiteBootTest(unittest.TestCase):
         _write(self.root, "/proc/sys/kernel/tainted", "0\n")
         _write(self.root, "/sys/fs/selinux/enforce", "1\n")
 
+        probe = mock.patch.object(services, "_run", return_value=(1, ""))
+        self.systemd = probe.start()
+        self.addCleanup(probe.stop)
+
     def tearDown(self):
         sysfs.ROOT = self._old_root
         self._tmp.cleanup()
@@ -49,6 +53,46 @@ class SuiteBootTest(unittest.TestCase):
                 return rc_dmesg, dmesg_out, "", None
             return None, "", "", "command not found: %s" % cmd[0]
         return fake_run
+
+    READY = ("Id=aurora-gpu-ready.service\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
+             "SubState=exited\nResult=success\nBefore=gdm.service greetd.service\n"
+             "After=systemd-udevd.service aurora-vendor-firmware.service\n"
+             "ExecMainStartTimestampMonotonic=1000000\nExecMainExitTimestampMonotonic=1500000\n\n"
+             "Id=gdm.service\nLoadState=loaded\nExecMainStartTimestampMonotonic=1600000\n")
+
+    def test_gpu_ready_order_and_elapsed_time(self):
+        for old, new, level, message in (
+            ("", "", "pass", "0.500 s"),
+            ("Before=gdm.service", "Before=", "warn", "missing display manager ordering"),
+            ("aurora-vendor-firmware.service", "", "warn", "missing After="),
+            ("1600000", "1200000", "warn", "started before"),
+            ("enabled", "disabled", "warn", "disabled"),
+            ("ActiveState=active", "ActiveState=failed", "fail", "failed"),
+            ("LoadState=loaded", "LoadState=not-found", "skip", "not installed"),
+        ):
+            with self.subTest(new=new):
+                self.systemd.side_effect = [(0, self.READY.replace(old, new)), (0, "")]
+                got, detail = services.gpu_ready()
+                self.assertEqual(got, level)
+                self.assertIn(message, detail)
+
+    def test_gpu_ready_timeout_despite_success(self):
+        log = "aurora-gpu-ready: timed out after 25s waiting for Apple GPU render node; continuing boot\n"
+        self.systemd.side_effect = [(0, self.READY), (0, log)] * 2
+        with mock.patch.object(suite, "run_cmd", side_effect=self._mock_cmd()):
+            doc = boot.run(Machine(), {})
+        row = next(c for c in doc["checks"] if c["name"] == "boot.gpu_ready")
+        self.assertEqual(row["level"], "warn")
+        self.assertIn("render node timed out after 25 s", row["reason"])
+        self.assertIn("GPU readiness warn", doc["cells"]["boot"]["summary"])
+        self.assertIn("-b", self.systemd.call_args.args[0])
+        unit = {"unit": services.GPU_READY, "active": "active", "sub": "exited"}
+        with mock.patch.object(services, "system_units", return_value=[unit]), \
+             mock.patch.object(services, "speakerguardd", return_value={}):
+            rows = [r for r in status.services_rows() if r["unit"] == services.GPU_READY]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["level"], "warn")
+        self.assertIn("timed out", rows[0]["detail"])
 
     def test_discovery_finds_boot(self):
         mods = suites.discover()

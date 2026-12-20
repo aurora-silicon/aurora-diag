@@ -387,7 +387,6 @@ def gpu(slow=None):
     devs = g.gpu_names()
     rs = g.readings(live_only=True)
     items, rows = [], []
-    util = None
     facts = {}
     for name, d in devs:
         kd = d.get("kernel_driver") or {}
@@ -396,10 +395,11 @@ def gpu(slow=None):
         facts[name] = {"driver": d.get("driver"), "kernel_name": kd.get("name"), "version": kd.get("version")}
     if not devs:
         items.append(item("drm", "fail", "no DRM device with a render node"))
+    primary = next((name for name, d in devs if g.is_agx(d)), None)
+    live = [r for r in rs if primary is None or r["dev"] == primary]
+    util = next((r["value"] for r in live if r["attr"] == "util"), None)
     for r in rs:
         v, u = r["value"], r.get("unit")
-        if r["attr"] == "util":
-            util = v
         if r["attr"].startswith("gpu_memory/") and isinstance(v, int) and v > 1 << 20:
             v, u = round(v / 2**20, 1), "MiB"
         rows.append([r["id"].split(".", 2)[-1], "%s%s" % (v, (" " + u) if u else ""), r.get("label") or ""])
@@ -408,14 +408,15 @@ def gpu(slow=None):
         if re.search(r"gpu|agx", dv, re.I):
             d = "/sys/class/devfreq/" + dv
             freq.append([dv, sysfs.read(d + "/cur_freq"), sysfs.read(d + "/governor")])
-    st = {r["attr"].split("/", 1)[1]: r["value"] for r in rs if r["attr"].startswith("agx_stats/") or r["attr"].startswith("agx_stats.")} or \
-        {r["id"].split("agx_stats.", 1)[1]: r["value"] for r in rs if "agx_stats." in r["id"]}
+    st = {r["attr"].split("/", 1)[1]: r["value"] for r in live if r["attr"].startswith("agx_stats/")}
     hz = st.get("achieved_frequency_hz")
-    pstate_hz = next((r["value"] for r in rs if r["attr"] == "pstate_hz"), None)
-    util_idle = next((r["value"] for r in rs if r["attr"] == "util_idle"), None)
+    pstate_hz = next((r["value"] for r in live if r["attr"] == "pstate_hz"), None)
+    util_idle = next((r["value"] for r in live if r["attr"] == "util_idle"), None)
     if isinstance(hz, (int, float)):
         items.append(item("frequency", "ok", "%.0f MHz achieved, %s MHz requested, pstate %s" % (
             hz / 1e6, (st.get("requested_frequency_hz") or 0) / 1e6 if isinstance(st.get("requested_frequency_hz"), (int, float)) else "?", st.get("pstate"))))
+    elif hz in ("stale", "unavailable"):
+        items.append(item("frequency", "off", "no current clock sample (agx_stats %s)" % hz))
     elif freq:
         items.append(item("frequency", "ok", "devfreq " + ", ".join("%s %s" % (f[0], f[1]) for f in freq)))
     elif isinstance(st.get("requested_frequency_hz"), (int, float)):
@@ -468,12 +469,14 @@ def gpu(slow=None):
     if clients:
         tables.append(table("Clients", ("process", "resident", "clients"),
                             [["%s[%d]" % (p["comm"], p["pid"]), "%.1f MiB" % (p["resident_KiB"] / 1024), p["clients"]] for p in clients]))
-    mem = next((r["value"] for r in rs if r["attr"] == "gpu_memory/user_resident"), None)
+    mem = {r["attr"]: r["value"] for r in live if r["attr"].startswith("gpu_memory/") and isinstance(r["value"], int)}
     head = []
     if util is not None:
         head.append("busy %s%%" % util)
-    if mem is not None:
-        head.append("%.0f MiB" % (mem / 2**20))
+    for key, label in (("user_resident", "resident"), ("user_committed", "committed")):
+        if "gpu_memory/" + key in mem:
+            head.append("%.0f MiB %s" % (mem["gpu_memory/" + key] / 2**20, label))
+            break
     plausible = [v for v in temps.values() if v >= 15]
     t = max(plausible) if plausible else None
     if temps:

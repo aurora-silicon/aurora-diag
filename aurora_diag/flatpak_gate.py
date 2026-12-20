@@ -51,7 +51,7 @@ def gate_flatpak(machine, ref, redactor=None):
                 renderer = info.get("renderer") if isinstance(info, dict) else None
                 renderer = renderer[:160] if isinstance(renderer, str) else ""
                 details[api] = renderer
-                hardware = (re.search(r"apple|asahi", renderer, re.I)
+                hardware = (re.search(r"apple|asahi|aurora-agx", renderer, re.I)
                             and not re.search(r"llvmpipe|softpipe|swrast|lavapipe|software", renderer, re.I))
                 checks.append(gates._row("flatpak." + api, "pass" if hardware else "fail",
                                          renderer or "no renderer"))
