@@ -44,11 +44,15 @@ def find_actuator():
 
 
 def get_report(dev, rid, size=64):
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise ValueError("report size must be a positive integer")
     fd = os.open(sysfs.root(dev), os.O_RDWR)
     try:
         buf = array.array("B", [rid] + [0] * (size - 1))
         n = fcntl.ioctl(fd, HIDIOCGFEATURE(size), buf, True)
-        return bytes(buf[:n])
+        if n < 0:
+            raise OSError("HIDIOCGFEATURE returned %d" % n)
+        return bytes(buf[:min(n, size)])
     finally:
         os.close(fd)
 
@@ -71,6 +75,9 @@ def status(machine):
         r = get_report(dev, RELEASE)
     except OSError as e:
         return {"supported": True, "device": dev, "name": name, "error": str(e)}
+    if len(p) <= STRENGTH_BYTE or len(r) <= STRENGTH_BYTE:
+        return {"supported": True, "device": dev, "name": name,
+                "error": "short actuator feature report (press=%dB, release=%dB)" % (len(p), len(r))}
     return {"supported": True, "device": dev, "name": name,
             "press": p[STRENGTH_BYTE], "release": r[STRENGTH_BYTE],
             "press_report": p.hex(), "release_report": r.hex()}
@@ -97,11 +104,19 @@ def set_strength(machine, press, release, allow_unknown=False, dry_run=False):
     for rid, val in ((PRESS, press), (RELEASE, release)):
         if val is None:
             continue
-        if not 1 <= int(val) <= 255:
+        if isinstance(val, bool) or isinstance(val, float):
+            raise control.Refused("strength must be an integer 1..255")
+        try:
+            iv = int(val)
+        except (TypeError, ValueError):
+            raise control.Refused("strength must be an integer 1..255")
+        if not 1 <= iv <= 255:
             raise control.Refused("strength must be 1..255")
         before = get_report(dev, rid)
+        if len(before) <= STRENGTH_BYTE:
+            raise control.Refused("short actuator feature report (%dB)" % len(before))
         new = bytearray(before)
-        new[STRENGTH_BYTE] = int(val)
+        new[STRENGTH_BYTE] = iv
         if dry_run:
             results.append({"report": hex(rid), "original": before.hex(), "new": new.hex(), "dry_run": True})
             continue

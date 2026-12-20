@@ -32,6 +32,28 @@ class Fleet(unittest.TestCase):
 
 
 class Privacy(unittest.TestCase):
+    def test_usb_inventory_keys_preserve_paths_without_weakening_ipv4_redaction(self):
+        red = privacy.Redactor(uuids=True)
+        paths = ("3-1.5.4.6", "3-1.5.4.7", "1-1.2.3.4", "10-1.2.3.4.5", "12-1.5.4.6.1")
+        usb = {path: {"product": "2109:2122", "address": i} for i, path in enumerate(paths, 2)}
+        doc = {"details": {"usb": usb}, "other": {"3-1.5.4.6": {"product": "2109:2122", "address": 5}}}
+        out = red.tree(doc)
+        self.assertEqual(out["details"]["usb"], usb)
+        # Re-redacting a shipping wrapper must remain idempotent.
+        self.assertEqual(red.tree({"gates": {"platform": out}})["gates"]["platform"]["details"]["usb"], usb)
+        # Outside a structured "usb" inventory, numeric-prefixed IPv4-shaped tokens stay redacted.
+        self.assertIn("3-<ip>", out["other"])
+        self.assertNotIn("3-1.5.4.6", out["other"])
+        self.assertEqual(red.tree({"usb": {"3-10.20.30.40": "not a usb entry"}}),
+                         {"usb": {"3-<ip>": "not a usb entry"}})
+        self.assertEqual(red.tree({"usb": {"3-10.20.30.40": {"product": "bad", "address": 1}}}),
+                         {"usb": {"3-<ip>": {"product": "bad", "address": 1}}})
+        # Arbitrary log strings with numeric prefixes before IPv4 addresses stay redacted.
+        self.assertEqual(red("peer 3-10.20.30.40 vlan 10-192.168.1.5"), "peer 3-<ip> vlan 10-<ip>")
+        self.assertEqual(red.tree(["10.0.0.252", "192.168.1.10", "127.0.0.1"]), ["<ip>", "<ip>", "127.0.0.1"])
+        self.assertEqual(red('ip=10.0.0.252 https://192.168.1.10/ "host-10.0.0.252" node1-192.168.1.10'),
+                         'ip=<ip> https://<ip>/ "host-<ip>" node1-<ip>')
+
     def test_report_tree_is_redacted(self):
         red = privacy.Redactor(["alice", "Alice"], ["alice-mba"], ["M24Q34P403"], ["Home Wi-Fi 5G"], uuids=True)
         rep = {"host": "alice-mba", "kernel": {"cmdline": "root=UUID=58d61ca5-eb6c-4c7c-aefe-e01e3339b333 rw quiet"},
@@ -153,6 +175,17 @@ class StatusAndAudio(Base):
         self.assertIn("Hardware", text)
         self.assertIn("fleet", text)
         self.assertIn(status.exit_code(doc), (0, 1, 2))
+
+    def test_kernel_package_pacman_prefers_vmlinuz_and_flattens(self):
+        from unittest import mock
+        with mock.patch("aurora_diag.status.os.path.isdir", return_value=True), \
+             mock.patch("aurora_diag.status.shutil.which", side_effect=lambda b: "/usr/bin/pacman" if b == "pacman" else None), \
+             mock.patch("aurora_diag.status._run", side_effect=lambda cmd: "linux-aurora" if cmd[-1].endswith("/vmlinuz") else "linux-aurora\nlinux-aurora-headers"):
+            self.assertEqual(status.kernel_package("7.3.0-1-57-ARCH"), "linux-aurora")
+        with mock.patch("aurora_diag.status.os.path.isdir", return_value=True), \
+             mock.patch("aurora_diag.status.shutil.which", side_effect=lambda b: "/usr/bin/pacman" if b == "pacman" else None), \
+             mock.patch("aurora_diag.status._run", side_effect=lambda cmd: None if cmd[-1].endswith("/vmlinuz") else "linux-aurora\nlinux-aurora-headers"):
+            self.assertEqual(status.kernel_package("7.3.0-1-57-ARCH"), "linux-aurora, linux-aurora-headers")
 
 
 if __name__ == "__main__":

@@ -144,13 +144,20 @@ def build(machine, api=True, budget=None):
     return snap
 
 
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def load(path):
     with open(path) as f:
         s = json.load(f)
-    if s.get("schema") != SCHEMA:
+    if not isinstance(s, dict) or s.get("schema") != SCHEMA:
         raise ValueError("%s is not an aurora-diag snapshot" % path)
-    if s.get("version", 0) > SCHEMA_VERSION:
-        raise ValueError("%s has schema version %s, newer than this tool (%d)" % (path, s.get("version"), SCHEMA_VERSION))
+    ver = s.get("version")
+    if not _is_int(ver) or ver < 1:
+        raise ValueError("%s has invalid schema version %r" % (path, ver))
+    if ver > SCHEMA_VERSION:
+        raise ValueError("%s has schema version %s, newer than this tool (%d)" % (path, ver, SCHEMA_VERSION))
     return s
 
 
@@ -164,14 +171,16 @@ def diff(a, b):
     """Changes from snapshot a (old) to b (new), each with a severity:
     regression, change or improvement."""
     out = []
+    ka, kb = a.get("kernel") or {}, b.get("kernel") or {}
     for k in ("release", "version"):
-        if a["kernel"].get(k) != b["kernel"].get(k):
-            _change(out, "change", "kernel", k, a["kernel"].get(k), b["kernel"].get(k))
-    for k in sorted(set(a["firmware"]) | set(b["firmware"])):
-        if a["firmware"].get(k) != b["firmware"].get(k):
-            _change(out, "change", "firmware", k, a["firmware"].get(k), b["firmware"].get(k))
+        if ka.get(k) != kb.get(k):
+            _change(out, "change", "kernel", k, ka.get(k), kb.get(k))
+    fwa, fwb = a.get("firmware") or {}, b.get("firmware") or {}
+    for k in sorted(set(fwa) | set(fwb)):
+        if fwa.get(k) != fwb.get(k):
+            _change(out, "change", "firmware", k, fwa.get(k), fwb.get(k))
     rank = {"ok": 3, "warn": 2, "fail": 1, "off": 0}
-    sa, sb = a["subsystems"], b["subsystems"]
+    sa, sb = a.get("subsystems") or {}, b.get("subsystems") or {}
     for k in sorted(set(sa) | set(sb)):
         x, y = sa.get(k), sb.get(k)
         if x is None:
@@ -221,8 +230,8 @@ def diff(a, b):
     if new:
         _change(out, "improvement", "sensors", "new", None, new, "%d new channels" % len(new))
     if a.get("dmesg_readable") and b.get("dmesg_readable"):
-        newerr = sorted(set(b["dmesg_errors"]) - set(a["dmesg_errors"]))
-        gone = sorted(set(a["dmesg_errors"]) - set(b["dmesg_errors"]))
+        newerr = sorted(set(b.get("dmesg_errors") or []) - set(a.get("dmesg_errors") or []))
+        gone = sorted(set(a.get("dmesg_errors") or []) - set(b.get("dmesg_errors") or []))
         if newerr:
             _change(out, "regression", "dmesg", "new error lines", None, newerr, "%d new -p 3 lines" % len(newerr))
         if gone:
@@ -245,7 +254,7 @@ def diff(a, b):
         for k in sorted(set(x) | set(y)):
             if x.get(k) != y.get(k):
                 sev = "change"
-                if isinstance(x.get(k), int) and isinstance(y.get(k), int):
+                if _is_int(x.get(k)) and _is_int(y.get(k)):
                     sev = "regression" if y[k] < x[k] else "improvement"
                 _change(out, sev, "vulkan", "%s %s" % (name, k), x.get(k), y.get(k))
     gla, glb = ga.get("gl") or {}, gb.get("gl") or {}
@@ -257,11 +266,11 @@ def diff(a, b):
         for k in sorted(set(x or {}) | set(y or {})):
             if (x or {}).get(k) != (y or {}).get(k):
                 sev = "change"
-                if k == "extension_count":
+                if k == "extension_count" and _is_int((x or {}).get(k)) and _is_int((y or {}).get(k)):
                     sev = "regression" if y[k] < x[k] else "improvement"
-                if k == "path" and y.get(k) != "native":
+                if k == "path" and (y or {}).get(k) != "native":
                     sev = "regression"
-                _change(out, sev, "gl", "%s %s" % (api, k), x.get(k), y.get(k))
+                _change(out, sev, "gl", "%s %s" % (api, k), (x or {}).get(k), (y or {}).get(k))
     ia, ib = a.get("inventory_items") or {}, b.get("inventory_items") or {}
     if ia and ib:
         for k in sorted(set(ia) | set(ib)):

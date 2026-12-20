@@ -109,6 +109,9 @@ def _fmt_bytes(n):
         n /= 1024.0
 
 
+_DT_METADATA_ROOTS = frozenset({"chosen", "aliases", "reserved-memory", "__symbols__"})
+
+
 def _dt_nodes(pattern):
     """DT node paths (relative) whose name or compatible matches pattern."""
     rx = re.compile(pattern, re.I)
@@ -119,6 +122,8 @@ def _dt_nodes(pattern):
             return
         p = DT + ("/" + rel if rel else "")
         for e in sysfs.listdir(p):
+            if not rel and e in _DT_METADATA_ROOTS:
+                continue
             r = rel + "/" + e if rel else e
             if not sysfs.isdir(DT + "/" + r):
                 continue
@@ -382,7 +387,6 @@ def gpu(slow=None):
     devs = g.gpu_names()
     rs = g.readings(live_only=True)
     items, rows = [], []
-    util = None
     facts = {}
     for name, d in devs:
         kd = d.get("kernel_driver") or {}
@@ -391,10 +395,11 @@ def gpu(slow=None):
         facts[name] = {"driver": d.get("driver"), "kernel_name": kd.get("name"), "version": kd.get("version")}
     if not devs:
         items.append(item("drm", "fail", "no DRM device with a render node"))
+    primary = next((name for name, d in devs if g.is_agx(d)), None)
+    live = [r for r in rs if primary is None or r["dev"] == primary]
+    util = next((r["value"] for r in live if r["attr"] == "util"), None)
     for r in rs:
         v, u = r["value"], r.get("unit")
-        if r["attr"] == "util":
-            util = v
         if r["attr"].startswith("gpu_memory/") and isinstance(v, int) and v > 1 << 20:
             v, u = round(v / 2**20, 1), "MiB"
         rows.append([r["id"].split(".", 2)[-1], "%s%s" % (v, (" " + u) if u else ""), r.get("label") or ""])
@@ -403,14 +408,15 @@ def gpu(slow=None):
         if re.search(r"gpu|agx", dv, re.I):
             d = "/sys/class/devfreq/" + dv
             freq.append([dv, sysfs.read(d + "/cur_freq"), sysfs.read(d + "/governor")])
-    st = {r["attr"].split("/", 1)[1]: r["value"] for r in rs if r["attr"].startswith("agx_stats/") or r["attr"].startswith("agx_stats.")} or \
-        {r["id"].split("agx_stats.", 1)[1]: r["value"] for r in rs if "agx_stats." in r["id"]}
+    st = {r["attr"].split("/", 1)[1]: r["value"] for r in live if r["attr"].startswith("agx_stats/")}
     hz = st.get("achieved_frequency_hz")
-    pstate_hz = next((r["value"] for r in rs if r["attr"] == "pstate_hz"), None)
-    util_idle = next((r["value"] for r in rs if r["attr"] == "util_idle"), None)
+    pstate_hz = next((r["value"] for r in live if r["attr"] == "pstate_hz"), None)
+    util_idle = next((r["value"] for r in live if r["attr"] == "util_idle"), None)
     if isinstance(hz, (int, float)):
         items.append(item("frequency", "ok", "%.0f MHz achieved, %s MHz requested, pstate %s" % (
             hz / 1e6, (st.get("requested_frequency_hz") or 0) / 1e6 if isinstance(st.get("requested_frequency_hz"), (int, float)) else "?", st.get("pstate"))))
+    elif hz in ("stale", "unavailable"):
+        items.append(item("frequency", "off", "no current clock sample (agx_stats %s)" % hz))
     elif freq:
         items.append(item("frequency", "ok", "devfreq " + ", ".join("%s %s" % (f[0], f[1]) for f in freq)))
     elif isinstance(st.get("requested_frequency_hz"), (int, float)):
@@ -463,12 +469,14 @@ def gpu(slow=None):
     if clients:
         tables.append(table("Clients", ("process", "resident", "clients"),
                             [["%s[%d]" % (p["comm"], p["pid"]), "%.1f MiB" % (p["resident_KiB"] / 1024), p["clients"]] for p in clients]))
-    mem = next((r["value"] for r in rs if r["attr"] == "gpu_memory/user_resident"), None)
+    mem = {r["attr"]: r["value"] for r in live if r["attr"].startswith("gpu_memory/") and isinstance(r["value"], int)}
     head = []
     if util is not None:
         head.append("busy %s%%" % util)
-    if mem is not None:
-        head.append("%.0f MiB" % (mem / 2**20))
+    for key, label in (("user_resident", "resident"), ("user_committed", "committed")):
+        if "gpu_memory/" + key in mem:
+            head.append("%.0f MiB %s" % (mem["gpu_memory/" + key] / 2**20, label))
+            break
     plausible = [v for v in temps.values() if v >= 15]
     t = max(plausible) if plausible else None
     if temps:
@@ -558,6 +566,23 @@ def memory():
 
 # -- power and battery -----------------------------------------------------------
 
+def _battery_health(fields):
+    """Battery health (%) matching UPower: prefer charge_full_nominal / charge_full_design."""
+    def pos(key):
+        val = (fields.get(key) or {}).get("value")
+        return val if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0 else None
+
+    for full_k, design_k in (
+        ("charge_full_nominal", "charge_full_design"),
+        ("energy_full", "energy_full_design"),
+        ("charge_full", "charge_full_design"),
+    ):
+        full, design = pos(full_k), pos(design_k)
+        if full is not None and design is not None:
+            return round(min(100.0, 100.0 * full / design), 1)
+    return None
+
+
 def power(readings=None):
     from . import sources
     rs = readings if readings is not None else sources.collect(["power_supply", "hwmon"])
@@ -570,8 +595,7 @@ def power(readings=None):
     if bat:
         f = supplies[bat]
         v = lambda k: (f.get(k) or {}).get("value")
-        full, design = v("energy_full") or v("charge_full"), v("energy_full_design") or v("charge_full_design")
-        health = round(100.0 * full / design, 1) if isinstance(full, (int, float)) and design else None
+        health = _battery_health(f)
         items.append(item("battery", "ok", "%s%% %s, %s cycles, health %s%%" % (v("capacity"), v("status"), v("cycle_count"), health)))
     else:
         items.append(item("battery", "absent", "no power_supply of type Battery (desktop, or the SMC battery driver is not bound)"))
@@ -878,8 +902,13 @@ def sensors(readings=None):
         devs.setdefault(r["dev"], []).append(r)
     items = []
     # Colour temperature: the documented in_colortemp channel, else the older in_cct one.
-    for kind, rx, unit in (("ambient light", r"illuminance", "lux"), ("colour temperature", r"in_colortemp|in_cct", "K"),
-                           ("lid angle", r"angl", "deg")):
+    # Match measurement channels explicitly so gyroscope angular-velocity or
+    # metadata attributes (e.g. in_anglvel_sampling_frequency) never shadow them.
+    lux_rx = r"^in_illuminance[0-9]*_(?:input|raw)$"
+    cct_rx = r"^in_(?:colortemp|cct)[0-9]*_(?:input|raw)$"
+    ang_rx = r"^in_angl[0-9]*_(?:input|raw)$"
+    for kind, rx, unit in (("ambient light", lux_rx, "lux"), ("colour temperature", cct_rx, "K"),
+                           ("lid angle", ang_rx, "deg")):
         rr = next((r for r in sorted(iio, key=lambda r: "in_cct" in r["attr"]) if re.search(rx, r["attr"])), None)
         if rr:
             v = rr["value"]
@@ -921,8 +950,8 @@ def sensors(readings=None):
     tables.append(table("hwmon devices (channel counts)", ("device", "temp", "in", "curr", "power", "fan", "unreadable"),
                         [[d, e.get("temp", 0), e.get("in", 0), e.get("curr", 0), e.get("power", 0), e.get("fan", 0), e.get("unreadable", 0)]
                          for d, e in sorted(hw.items())]))
-    lux = next((r["value"] for r in iio if "illuminance" in r["attr"]), None)
-    ang = next((r["value"] for r in iio if "angl" in r["attr"]), None)
+    lux = next((r["value"] for r in iio if re.search(lux_rx, r["attr"])), None)
+    ang = next((r["value"] for r in iio if re.search(ang_rx, r["attr"])), None)
     acc = found.get("accelerometer")
     head = []
     if isinstance(ang, (int, float)):
@@ -947,7 +976,12 @@ def _dcp_nodes():
     in that order)."""
     from . import kms, subsystems
     rels = [n for n in sysfs.listdir(DT) if re.match(r"dcp(ext)?\d*@", n)]
-    rels += [n for n in _dt_nodes(r"^dcp(ext)?\d*$") if "/" in n and not n.endswith("piodma")]
+    rels += [
+        n for n in _dt_nodes(r"^dcp(ext)?\d*$")
+        if "/" in n
+        and not n.endswith("piodma")
+        and (sysfs.exists(DT + "/" + n + "/compatible") or "@" in os.path.basename(n))
+    ]
     order = kms.fdt_node_order()
     if order:
         pos = {p.lstrip("/"): i for i, p in enumerate(order)}

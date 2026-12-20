@@ -112,7 +112,7 @@ class Probe:
             return None
         return ctypes.CFUNCTYPE(restype, *argtypes)(addr)
 
-    def display(self, platform):
+    def display(self, platform, render_node=None):
         get_platform = self.proc("eglGetPlatformDisplayEXT", ctypes.c_void_p,
                                  [ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
         if platform == "surfaceless":
@@ -123,13 +123,15 @@ class Probe:
             self.gbm = load("gbm")
             if not get_platform or not self.gbm:
                 raise RuntimeError("no GBM platform")
-            nodes = sorted(glob.glob("/dev/dri/renderD*"))
+            nodes = [render_node] if render_node else sorted(glob.glob("/dev/dri/renderD*"))
             if not nodes:
                 raise RuntimeError("no render node")
             fd = os.open(nodes[0], os.O_RDWR | os.O_CLOEXEC)
             self.gbm.gbm_create_device.restype = ctypes.c_void_p
             self.gbm.gbm_create_device.argtypes = [ctypes.c_int]
             dev = self.gbm.gbm_create_device(fd)
+            if not dev:
+                raise RuntimeError("GBM device creation failed")
             return get_platform(EGL_PLATFORM_GBM_KHR, ctypes.c_void_p(dev), None), nodes[0]
         return self.egl.eglGetDisplay(None), None
 
@@ -265,11 +267,32 @@ class Probe:
 
 
 def main():
-    platforms = sys.argv[1:] or ["surfaceless", "gbm"]
+    flatpak = sys.argv[1:] == ["--flatpak"]
+    platforms = ["surfaceless"] if flatpak else (sys.argv[1:] or ["surfaceless", "gbm"])
     errors = {}
     for p in platforms:
         try:
+            if flatpak:
+                # A surfaceless EGL context can succeed via the absolute vendor
+                # manifest even while an app loading GBM or GLX by SONAME fails.
+                libraries = {}
+                for key, name in (("egl", "libEGL_mesa.so.0"), ("gbm", "libgbm.so.1"),
+                                  ("glx", "libGLX_mesa.so.0")):
+                    try:
+                        libraries[key] = ctypes.CDLL(name)
+                    except OSError:
+                        pass
             out = Probe().run(p)
+            if flatpak:
+                # Inspect our own mappings only. Never report paths or app data.
+                with open("/proc/self/maps", encoding="utf-8", errors="replace") as maps:
+                    paths = [line.split()[-1] for line in maps]
+                base = "/usr/lib/aarch64-linux-gnu/GL/aurora/lib/"
+                for key, prefix in (("egl", "libEGL_mesa.so"), ("gbm", "libgbm.so"),
+                                    ("glx", "libGLX_mesa.so"), ("gallium", "libgallium")):
+                    mapped = [path for path in paths if os.path.basename(path).startswith(prefix)]
+                    loaded = key == "gallium" or key in libraries
+                    out["aurora_" + key] = loaded and bool(mapped) and all(path.startswith(base) for path in mapped)
             out["errors"] = errors
             print(json.dumps(out))
             return 0

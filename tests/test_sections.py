@@ -108,6 +108,53 @@ class TestDecoders(unittest.TestCase):
         self.assertTrue(a["SupportsVariableRefreshRate"])
         self.assertIsNone(edid.dcp_dict(b"\x01\x02\x03\x04\x05\x06\x07\x08"))
 
+    def test_edid_cta_block_length_bounded_by_dtd_offset(self):
+        base = bytearray(make_edid()[:128])
+        base[126] = 1
+        ext = bytearray(128)
+        ext[0], ext[1], ext[2] = 0x02, 3, 7  # DTD starts at offset 7 (only 2 payload bytes at [5:7])
+        # Tag 3 (Vendor) claiming n=11 bytes, overrunning past end=7 into DTD bytes.
+        ext[4] = (3 << 5) | 11
+        ext[5:8] = b"\xd8\x5d\xc4"  # HDMI Forum OUI spanning across end=7
+        e = edid.edid(bytes(base + ext))
+        self.assertNotIn("vendor_blocks", e)
+
+    def test_edid_displayid_block_length_bounded_by_section_stop(self):
+        base = bytearray(make_edid()[:128])
+        base[126] = 1
+        ext = bytearray(128)
+        ext[0] = 0x70
+        # DisplayID section header inside ext[1:]: version=0x12, payload_len=5 -> stop=9.
+        # Block at sec[4] (tag 0x2b, length=6) needs 9 bytes (4+3+6=13 > stop=9).
+        sec = bytearray(127)
+        sec[0], sec[1] = 0x12, 5
+        sec[4], sec[5], sec[6] = 0x2b, 0, 6
+        sec[7:13] = bytes([0, 0, 48, 120, 0, 0])  # bogus adaptive-sync past stop
+        ext[1:] = sec
+        e = edid.edid(bytes(base + ext))
+        self.assertNotIn("adaptive_sync", e)
+
+    def test_dcp_dict_blob_is_json_serializable(self):
+        # Build a DCP dict: {"Raw": BLOB(4 bytes)}
+        def tag(size, typ):
+            return struct.pack("<I", (size & 0xffffff) | (typ << 24))
+        key = b"Raw\0"
+        blob = bytearray(struct.pack("<I", 0xd3))
+        blob += tag(1, 1)           # DICT with 1 pair
+        blob += tag(len(key), 9) + key
+        blob += tag(4, 10) + b"\xde\xad\xbe\xef"  # BLOB of 4 bytes
+        d = edid.dcp_dict(bytes(blob))
+        self.assertEqual(d, {"Raw": {"blob_bytes": 4}})
+        self.assertEqual(json.loads(json.dumps(d)), {"Raw": {"blob_bytes": 4}})
+
+    def test_display_attributes_tolerates_non_dict_nested_fields(self):
+        a = edid.display_attributes({
+            "ProductAttributes": "unexpected-string",
+            "Luminance": [1, 2, 3],
+            "MinimumRefreshRate": 60,
+        })
+        self.assertEqual(a["min_refresh_Hz"], 60)
+
     def test_fdt_order(self):
         # header (40 bytes) + struct block: / { dcp@2 {} dcp@1 { x = <1>; } }
         strings = b"x\0"
@@ -183,6 +230,28 @@ class TestSections(Base):
         acc = next(i for i in s["items"] if i["key"] == "accelerometer")
         self.assertEqual(acc["level"], "ok")
         self.assertAlmostEqual(acc["values"]["in_accel_x_raw"], 9.80667, places=3)
+
+    def test_lid_angle_ignores_gyroscope_anglvel_channels(self):
+        # Gyroscope sorts before lid-angle sensor; in_anglvel_* must never shadow in_angl_raw.
+        gyro = "/sys/bus/iio/devices/iio:device0_gyro"
+        w(self.root, gyro + "/name", "aop-sensors-gyro\n")
+        w(self.root, gyro + "/in_anglvel_sampling_frequency", "100\n")
+        w(self.root, gyro + "/in_anglvel_x_raw", "8000\n")
+        w(self.root, gyro + "/in_anglvel_scale", "0.000000266316\n")
+        # Also verify ALS metadata attributes don't shadow illuminance/colortemp readings.
+        als = "/sys/bus/iio/devices/iio:device0"
+        w(self.root, als + "/in_illuminance_sampling_frequency", "50\n")
+        s = sections.sensors()
+        lid = next(i for i in s["items"] if i["key"] == "lid angle")
+        self.assertEqual(lid["level"], "ok")
+        self.assertIn("aop-sensors-las", lid["detail"])
+        self.assertNotIn("aop-sensors-gyro", lid["detail"])
+        self.assertIn("112", lid["detail"])
+        self.assertIn("lid 112 deg", s["headline"])
+        light = next(i for i in s["items"] if i["key"] == "ambient light")
+        self.assertEqual(light["level"], "ok")
+        self.assertIn("19.14", light["detail"])
+        self.assertNotIn("50 lux", light["detail"])
 
     def test_display_from_sysfs(self):
         s = sections.display()
@@ -352,3 +421,129 @@ class TestColourTemperatureABI(Base):
         a = {"kernel": {}, "firmware": {}, "subsystems": {}, "sensors": ["iio/aop-sensors-als/in_cct_input"]}
         b = {"kernel": {}, "firmware": {}, "subsystems": {}, "sensors": ["iio/aop-sensors-als/in_colortemp_input"]}
         self.assertFalse([c for c in snapshot.diff(a, b) if c["section"] == "sensors"])
+
+
+class TestDcpMetadataExclusion(Base):
+    """Ensure DT metadata nodes (such as /chosen/aurora,t8122-clock-facts/{dcp,dcpext})
+    are not enumerated as DCP devices while real unbound DCP devices still fail."""
+
+    def _setup_two_bound_dcps(self):
+        subsystems._dmesg_cache.clear()
+        for k in ("emerg,alert,crit,err", "warn", "emerg,alert,crit,err,warn,notice,info"):
+            subsystems._dmesg_cache[k] = []
+        sections._MODALIAS.clear()
+        sections._cache.clear()
+        dt_root = os.path.join(self.root, "sys/firmware/devicetree/base")
+        drv = os.path.join(self.root, "sys/bus/platform/drivers/apple-dcp")
+        os.makedirs(drv, exist_ok=True)
+        devs = {}
+        for addr in ("28ec00000", "31ac00000"):
+            node = os.path.join(dt_root, "soc", "dcp@" + addr)
+            os.makedirs(node, exist_ok=True)
+            with open(os.path.join(node, "compatible"), "wb") as f:
+                f.write(b"apple,dcp\0")
+            with open(os.path.join(node, "apple,firmware-version"), "wb") as f:
+                f.write(b"27.2.0\0")
+            dev = os.path.join(self.root, "sys/bus/platform/devices", addr + ".dcp")
+            os.makedirs(dev, exist_ok=True)
+            os.symlink(node, os.path.join(dev, "of_node"))
+            os.symlink(drv, os.path.join(dev, "driver"))
+            devs[addr] = dev
+        return dt_root, devs
+
+    def _dcp_fails(self):
+        rows = [x for x in sections.display()["items"] if x["key"].startswith("dcp")]
+        return rows, {r["detail"].split()[0] for r in rows if r["level"] == "fail"}
+
+    def test_four_controlled_dcp_metadata_cases(self):
+        dt_root, devs = self._setup_two_bound_dcps()
+
+        # 1. Bound DCP devices only -> 2 ok rows, 0 failures.
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, set())
+
+        # 2. Add /chosen/aurora,t8122-clock-facts/{dcp,dcpext} metadata -> still 0 failures.
+        for name in ("dcp", "dcpext"):
+            os.makedirs(os.path.join(dt_root, "chosen", "aurora,t8122-clock-facts", name), exist_ok=True)
+        # Also add a non-/chosen bare metadata subnode without compatible or @addr.
+        os.makedirs(os.path.join(dt_root, "soc", "clock-facts", "dcp"), exist_ok=True)
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, set())
+
+        # 3. Unbind one real DCP device while metadata is present -> only real device fails.
+        os.unlink(os.path.join(devs["31ac00000"], "driver"))
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, {"soc/dcp@31ac00000"})
+
+        # 4. Remove /chosen metadata -> unbound real DCP device still fails identically.
+        os.rename(os.path.join(dt_root, "chosen"), os.path.join(self.root, "held-chosen"))
+        rows, fails = self._dcp_fails()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(fails, {"soc/dcp@31ac00000"})
+
+
+class TestBatteryHealth(Base):
+    """Battery health prefers charge_full_nominal / charge_full_design (clamped to 100%)
+    and falls back cleanly to energy_full / energy_full_design then charge_full / charge_full_design."""
+
+    def _battery_detail(self, attrs):
+        b = "/sys/class/power_supply/macsmc-battery"
+        base = {"type": "Battery", "capacity": "80", "status": "Discharging", "cycle_count": "424"}
+        base.update(attrs)
+        for k, v in base.items():
+            w(self.root, b + "/" + k, str(v) + "\n", 0o444)
+        s = sections.power()
+        return next(i for i in s["items"] if i["key"] == "battery")["detail"]
+
+    def test_prefers_charge_full_nominal(self):
+        detail = self._battery_detail({
+            "charge_full_design": 4382000,
+            "charge_full": 3632000,
+            "charge_full_nominal": 3762000,
+            "energy_full_design": 49954800,
+            "energy_full": 41404800,
+        })
+        self.assertIn("health 85.9%", detail)
+
+    def test_clamps_above_100_percent(self):
+        detail = self._battery_detail({
+            "charge_full_design": 4629000,
+            "charge_full": 4500000,
+            "charge_full_nominal": 4700000,
+        })
+        self.assertIn("health 100.0%", detail)
+
+    def test_falls_back_to_energy_when_nominal_absent_or_nonpositive(self):
+        for nominal in (None, 0, -1000):
+            with self.subTest(nominal=nominal):
+                attrs = {
+                    "charge_full_design": 4382000,
+                    "charge_full": 3500000,
+                    "energy_full_design": 49954800,
+                    "energy_full": 41404800,
+                }
+                if nominal is not None:
+                    attrs["charge_full_nominal"] = nominal
+                detail = self._battery_detail(attrs)
+                self.assertIn("health 82.9%", detail)
+                p = os.path.join(self.root, "sys/class/power_supply/macsmc-battery/charge_full_nominal")
+                if os.path.exists(p):
+                    os.unlink(p)
+
+    def test_falls_back_to_charge_without_mixing_energy_and_charge_units(self):
+        detail = self._battery_detail({
+            "energy_full": 41404800,
+            "charge_full": 3632000,
+            "charge_full_design": 4382000,
+        })
+        self.assertIn("health 82.9%", detail)
+
+    def test_none_when_no_positive_pair(self):
+        detail = self._battery_detail({
+            "charge_full_nominal": 3762000,
+            "charge_full_design": 0,
+        })
+        self.assertIn("health None%", detail)

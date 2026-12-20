@@ -15,16 +15,22 @@ from . import sysfs
 DT = "/proc/device-tree"
 
 
-def _be(path, width):
+def _be(path, width, limit=65536):
+    if width not in (4, 8):
+        raise ValueError("width must be 4 or 8")
     try:
         with open(sysfs.root(path), "rb") as f:
-            data = f.read()
+            data = f.read(limit)
     except OSError:
         return None
     n = len(data) // width
     if n == 0:
         return None
     return list(struct.unpack(">" + ("Q" if width == 8 else "I") * n, data[:n * width]))
+
+
+def _parse_uints(text):
+    return [int(x) for x in (text or "").split() if x.isascii() and x.isdigit()]
 
 
 def opp_tables():
@@ -85,13 +91,16 @@ def cpu_policies():
             continue
         d = base + "/" + p
         khz = lambda f: sysfs.read_int(d + "/" + f)
-        ladder = [int(x) for x in (sysfs.read(d + "/scaling_available_frequencies") or "").split() if x.isdigit()]
-        boost = [int(x) for x in (sysfs.read(d + "/scaling_boost_frequencies") or "").split() if x.isdigit()]
+        ladder = _parse_uints(sysfs.read(d + "/scaling_available_frequencies"))
+        boost = _parse_uints(sysfs.read(d + "/scaling_boost_frequencies"))
         stats = {}
         for line in (sysfs.read(d + "/stats/time_in_state") or "").splitlines():
             f = line.split()
             if len(f) == 2:
-                stats[int(f[0])] = int(f[1])
+                try:
+                    stats[int(f[0])] = int(f[1])
+                except ValueError:
+                    continue
         out.append({
             "policy": p, "cpus": sysfs.read(d + "/related_cpus"), "driver": sysfs.read(d + "/scaling_driver"),
             "governor": sysfs.read(d + "/scaling_governor"),
@@ -118,7 +127,7 @@ def devfreq():
         out.append({"device": dv, "governor": sysfs.read(d + "/governor"),
                     "cur_MHz": _hz_mhz(hz("cur_freq")), "min_MHz": _hz_mhz(hz("min_freq")),
                     "max_MHz": _hz_mhz(hz("max_freq")),
-                    "ladder_MHz": [_hz_mhz(int(x)) for x in (sysfs.read(d + "/available_frequencies") or "").split() if x.isdigit()]})
+                    "ladder_MHz": [_hz_mhz(x) for x in _parse_uints(sysfs.read(d + "/available_frequencies"))]})
     return out
 
 
@@ -133,7 +142,13 @@ def memory():
     out = {"size_bytes": None, "speed": None}
     for line in (sysfs.read("/proc/meminfo") or "").splitlines():
         if line.startswith("MemTotal:"):
-            out["size_bytes"] = int(line.split()[1]) * 1024
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    out["size_bytes"] = int(parts[1]) * 1024
+                except ValueError:
+                    pass
+            break
     for d in devfreq():
         if re.search(r"(mem|mcc|dmc|ddr|dram|dcs)", d["device"], re.I):
             out["speed"] = {"source": "devfreq " + d["device"], "cur_MHz": d["cur_MHz"]}
@@ -143,7 +158,7 @@ def memory():
             raw = None
             try:
                 with open(sysfs.root(dmi + "/" + e + "/raw"), "rb") as f:
-                    raw = f.read()
+                    raw = f.read(4096)
             except OSError:
                 pass
             if raw and len(raw) > 0x16:

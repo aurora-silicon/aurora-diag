@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Privacy demo: device discovery, the expected indicator, the kernel and
-shell reports and error classification, against fake trees shaped like
-real Macs (no GStreamer or GTK needed)."""
+"""Privacy demo: device discovery, the expected indicator, the kernel
+indicator/device reports and error classification, against fake trees
+shaped like real Macs (no GStreamer or GTK needed)."""
 
 import errno
 import io
@@ -137,6 +137,16 @@ class TestDiscovery(Tree):
         self.assertIn("no built-in microphone", inv[pd.MIC_HQ]["why"])
         self.assertNotIn("known_gap", inv[pd.MIC_LP])
 
+    def test_standard_pcm_names_match_without_pcm_id(self):
+        pcm = """00-00: other0 : HQAI (High Quality Array Interface) : capture 1
+00-01: other1 : LPMic (Low-Power Microphone) : capture 1
+"""
+        self.mac(pcm, card_ids=("AppleJ616Mic",))
+        mics = pd.find_mics(self.root)
+        self.assertEqual(set(mics), {pd.MIC_HQ, pd.MIC_LP})
+        self.assertEqual(mics[pd.MIC_HQ].alsa_device, "hw:CARD=AppleJ616Mic,DEV=0")
+        self.assertEqual(mics[pd.MIC_LP].alsa_device, "hw:CARD=AppleJ616Mic,DEV=1")
+
     def test_no_card_id_falls_back_to_numbers(self):
         w(self.root, "/proc/asound/pcm", J616S_PCM)
         self.assertEqual(pd.find_mics(self.root)[pd.MIC_LP].alsa_device, "hw:0,1")
@@ -169,11 +179,9 @@ class TestIndicator(unittest.TestCase):
         self.assertEqual(pd.describe([pd.CAMERA]), "green (camera)")
         self.assertTrue(pd.describe([pd.CAMERA, pd.MIC_HQ]).startswith("split: red"))
 
-    def test_shell_bits_match_aurora_capture_state(self):
-        # CAMERA = 1, MIC_HQ = 2, MIC_LQ = 4 in aurora-capture-state.c
-        self.assertEqual(pd.shell_kinds(0), [])
-        self.assertEqual(pd.shell_kinds(1), [pd.CAMERA])
-        self.assertEqual(pd.shell_kinds(7), [pd.MIC_HQ, pd.MIC_LP, pd.CAMERA])
+    def test_no_gnome_shell_watcher_path(self):
+        self.assertFalse(hasattr(pd, "ShellWatch"))
+        self.assertFalse(hasattr(pd, "SHELL_WATCHER"))
 
 
 class TestKernelReport(Tree):
@@ -183,12 +191,63 @@ class TestKernelReport(Tree):
         w(self.root, "/proc/asound/card0/pcm1c/sub0/status",
           "state: RUNNING\nowner_pid   : 18469\ntrigger_time: 1.0\n")
         rep = pd.kernel_report(pd.find_mics(self.root), self.root)
-        self.assertEqual(rep[pd.MIC_HQ], {"state": "closed", "pid": None})
-        self.assertEqual(rep[pd.MIC_LP], {"state": "RUNNING", "pid": 18469})
+        self.assertEqual(rep[pd.MIC_HQ], {"state": "closed", "pid": None, "active": None, "indicator": None})
+        self.assertEqual(rep[pd.MIC_LP], {"state": "RUNNING", "pid": 18469, "active": None, "indicator": None})
         self.assertIsNone(rep[pd.CAMERA])
+        self.assertIsNone(rep["indicator"])
+        self.assertIsNone(rep["policy"])
         text = pd.kernel_text(rep)
         self.assertIn("not exposed", text)
         self.assertIn("LP mic PCM: running (pid 18469)", text)
+        self.assertIn("check the top of the screen", pd.indicator_text(rep))
+
+    def test_v2_sysfs_panel_indicator_policy_and_device_owners(self):
+        self.mac(J616S_PCM, card_ids=("AppleK114Mic",), videos=[("apple-isp", CAPTURE)])
+        w(self.root, "/proc/asound/card0/pcm0c/sub0/status", "state: RUNNING\nowner_pid : 42\n")
+        w(self.root, "/proc/asound/card0/pcm1c/sub0/status", "closed\n")
+        w(self.root, "/sys/bus/platform/drivers/apple-isp/580000000.isp/capture_active", "1\n")
+        w(self.root, "/sys/class/video4linux/video0/capture_privacy_indicator", "kernel\n")
+        w(self.root, "/sys/class/sound/pcmC0D0c/capture_privacy_indicator", "kernel\n")
+        w(self.root, "/sys/class/sound/pcmC0D0c/capture_active", "1\n")
+        w(self.root, "/sys/class/sound/pcmC0D1c/capture_privacy_indicator", "kernel\n")
+        w(self.root, "/sys/class/sound/pcmC0D1c/capture_active", "0\n")
+        w(self.root, "/sys/class/drm/card0-eDP-1/capture_indicator", "both 1440 12 140 72 outline\n")
+        w(self.root, "/sys/class/drm/card0-eDP-1/capture_privacy_indicator", "kernel\n")
+        w(self.root, "/sys/module/capture_privacy/parameters/mode", "1\n")
+        w(self.root, "/sys/module/capture_privacy/parameters/style", "auto\n")
+        w(self.root, "/sys/module/capture_privacy/parameters/camera", "auto\n")
+        w(self.root, "/sys/module/capture_privacy/parameters/panel_off", "revoke\n")
+        rep = pd.kernel_report(pd.find_mics(self.root), self.root, cam_node="video0")
+        self.assertIs(rep[pd.CAMERA], True)
+        self.assertEqual(rep["camera_indicator"], "kernel")
+        self.assertEqual(rep[pd.MIC_HQ], {"state": "RUNNING", "pid": 42, "active": True, "indicator": "kernel"})
+        self.assertEqual(rep[pd.MIC_LP], {"state": "closed", "pid": None, "active": False, "indicator": "kernel"})
+        self.assertEqual(rep["indicator"], {
+            "connector": "card0-eDP-1",
+            "state": "both",
+            "rect": [1440, 12, 140, 72],
+            "style": "outline",
+            "owner": "kernel",
+        })
+        self.assertEqual(rep["policy"], {"mode": 1, "style": "auto", "camera": "auto", "panel_off": "revoke"})
+        itxt = pd.indicator_text(rep)
+        self.assertIn("both (outline at 1440,12 140x72)", itxt)
+        self.assertIn("mode 1 (strict)", itxt)
+        ktxt = pd.kernel_text(rep)
+        self.assertIn("camera: streaming [indicator: kernel]", ktxt)
+        self.assertIn("main mic PCM: running (pid 42), active=1 [indicator: kernel]", ktxt)
+
+    def test_panel_indicator_off_and_malformed(self):
+        w(self.root, "/sys/class/drm/card0-eDP-1/capture_indicator", "off 0 0 0 0 none\n")
+        w(self.root, "/sys/module/capture_privacy/parameters/mode", "1\n")
+        ind = pd.panel_indicator(self.root)
+        self.assertEqual(ind["state"], "off")
+        self.assertEqual(ind["rect"], [0, 0, 0, 0])
+        self.assertEqual(pd.indicator_text({"indicator": ind, "policy": {"mode": 1}}), "off [mode 1 (strict)]")
+        w(self.root, "/sys/class/drm/card0-eDP-1/capture_indicator", "broken line\n")
+        self.assertIsNone(pd.panel_indicator(self.root))
+        w(self.root, "/sys/class/drm/card0-eDP-1/capture_indicator", "mic -1 0 10 10 dot\n")
+        self.assertIsNone(pd.panel_indicator(self.root))
 
     def test_isp_capture_active(self):
         w(self.root, "/sys/bus/platform/drivers/apple-isp/22a000000.isp/capture_active", "0\n")
@@ -259,6 +318,12 @@ class TestPipelines(unittest.TestCase):
         # The raw sgv2 array is never the target, the processed one is.
         raw = {"info": {"props": {"media.class": "Audio/Source", "node.name": "sgv2.mic.raw.j616"}}}
         self.assertIsNone(pd.pick_hq_target([raw]))
+        # An incomplete PipeWire node lacking node.name must not raise KeyError.
+        unnamed = {"info": {"props": {"media.class": "Audio/Source", "alsa.card": 0, "alsa.device": 0,
+                                      "api.alsa.pcm.id": "hpai", "api.alsa.pcm.stream": "capture"}}}
+        self.assertIsNone(pd.pick_hq_target([unnamed], mic))
+        self.assertEqual(pd.pick_hq_target([unnamed, k114], mic),
+                         "alsa_input.platform-audio.6.auto.multichannel-input")
 
     def test_hq_target_waits_for_the_node(self):
         graphs = [None, [], [{"info": {"props": {"media.class": "Audio/Source", "node.name": "sgv2.mic.j615"}}}]]
@@ -277,6 +342,23 @@ class TestPipelines(unittest.TestCase):
             t[0] += d
         self.assertIsNone(pd.hq_target(wait=2, nodes=lambda: [], sleep=sleep, clock=lambda: t[0]))
         self.assertEqual(t[0], 2.0)
+
+    def test_hq_target_bounds_pw_nodes_timeout_to_remaining_budget(self):
+        t = [0.0]
+        seen = []
+
+        def fake_pw_nodes(timeout=3.0):
+            seen.append(round(timeout, 2))
+            t[0] += timeout
+            return None
+
+        def sleep(d):
+            t[0] += d
+
+        with mock.patch.object(pd, "pw_nodes", side_effect=fake_pw_nodes):
+            self.assertIsNone(pd.hq_target(wait=4.0, nodes=pd.pw_nodes, sleep=sleep, clock=lambda: t[0]))
+        self.assertEqual(seen, [3.0, 0.5])
+        self.assertAlmostEqual(t[0], 4.0)
 
     def test_level_peak(self):
         s = ("level, endtime=(guint64)100000000, rms=(GValueArray)< -50.1, -49 >, "
@@ -375,7 +457,6 @@ class TestHeadlessExit(Tree):
         real_inventory = pd.inventory
         with mock.patch.object(pd, "gst", return_value=(None, FakeGLib)), \
                 mock.patch.object(pd, "source_for", fake_for), \
-                mock.patch.object(pd, "ShellWatch", lambda: mock.Mock(state=None, proc=None, dead=False)), \
                 mock.patch.object(pd, "querycap", q), \
                 mock.patch.object(pd, "inventory", lambda root="/": real_inventory(root, q)):
             rc = pd.run_headless(kinds, 2, as_json=True, out=out, root=self.root)
@@ -388,6 +469,8 @@ class TestHeadlessExit(Tree):
                                  [pd.CAMERA, pd.MIC_HQ, pd.MIC_LP])
         self.assertEqual(rc, pd.EXIT_OK)
         self.assertEqual(recs[0]["expected"], ["#CF5665", "#D98847", "#5FC481"])
+        self.assertNotIn("shell", recs[0])
+        self.assertIn("indicator", recs[0]["kernel"])
         self.assertEqual(recs[-1]["event"], "done")
 
     def test_gate_refusal_is_3(self):

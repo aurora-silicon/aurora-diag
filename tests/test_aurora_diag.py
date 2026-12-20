@@ -6,6 +6,8 @@
 
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -213,6 +215,65 @@ class TestPolicy(Base):
         self.assertIsNotNone(control.alsa_refusal("Left Tweeter Amp Gain Volume"))
         self.assertIsNotNone(control.alsa_refusal("Speaker Playback Mux"))
 
+    def test_safety_exclusions_resist_noncanonical_and_symlink_paths(self):
+        # Non-canonical paths must not bypass DENY_PARAMS or thermal trip guards.
+        self.refused("/sys//module/snd_soc_macaudio/parameters/please_blow_up_my_speakers")
+        self.refused("/sys/module/./snd_soc_macaudio/parameters/please_blow_up_my_speakers")
+        self.refused("/sys/module/spi_apple_qspi/parameters/./read_only", "N")
+        self.refused("/sys/module/macsmc_hwmon/../macsmc_hwmon/parameters/fan_control", "Y")
+        self.refused("/sys/class/thermal/thermal_zone1/./trip_point_1_temp", "130000")
+        self.refused("/sys//class/thermal/thermal_zone1/trip_point_1_temp", "130000")
+
+        # Symlinks to denied module parameters or critical trip points must be refused.
+        w(self.root, "/sys/class/backlight/apple-panel-bl/dummy", "1\n")
+        os.symlink(
+            os.path.join(self.root, "sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"),
+            os.path.join(self.root, "sys/class/backlight/apple-panel-bl/link_spk"),
+        )
+        os.symlink(
+            os.path.join(self.root, "sys/class/thermal/thermal_zone1/trip_point_1_temp"),
+            os.path.join(self.root, "sys/class/backlight/apple-panel-bl/link_crit"),
+        )
+        self.refused("/sys/class/backlight/apple-panel-bl/link_spk")
+        self.refused("/sys/class/backlight/apple-panel-bl/link_crit", "130000")
+
+        # Non-canonical and /sys/devices/... spellings for storage, NVRAM and MTD.
+        w(self.root, "/sys/devices/platform/soc/nvme/block/nvme0n1/ro", "0\n")
+        w(self.root, "/sys/devices/platform/soc/nvmem/nvmem0/nvmem", "0\n")
+        w(self.root, "/sys/devices/platform/soc/mtd/mtd0/flags", "0\n")
+        os.makedirs(os.path.join(self.root, "sys/class/block"), exist_ok=True)
+        os.symlink(
+            os.path.join(self.root, "sys/devices/platform/soc/nvme/block/nvme0n1"),
+            os.path.join(self.root, "sys/class/block/nvme0n1"),
+        )
+        self.refused("/sys//class/block/nvme0n1/ro", "1")
+        self.refused("/sys/devices/platform/soc/nvme/block/nvme0n1/ro", "1")
+        self.refused("/sys/devices/platform/soc/nvmem/nvmem0/nvmem", "1")
+        self.refused("/sys/devices/platform/soc/mtd/mtd0/flags", "1")
+        self.assertIsNotNone(control.refusal("/sys//bus/spi/devices/spi0.0/foo", self.m))
+        self.assertIsNotNone(control.refusal("/sys/class/backlight/apple-panel-bl/brightness\0", self.m))
+
+    def test_corrupt_journal_and_nonfinite_sysfs_reads(self):
+        # Non-list or non-dict JSON in journal.json must not crash record/restore.
+        os.makedirs(log.run_dir(), exist_ok=True)
+        jpath = os.path.join(log.run_dir(), "journal.json")
+        for bad in ("{}", "123", '["bad", null, {}]'):
+            with open(jpath, "w") as f:
+                f.write(bad)
+            self.assertEqual(control.journal_entries(), [])
+            bl = "/sys/class/backlight/apple-panel-bl/brightness"
+            control.apply_sysfs(bl, "15", self.m)
+            restored, failed = control.restore()
+            self.assertEqual(failed, [])
+            self.assertEqual(len(restored), 1)
+            self.assertEqual(sysfs.read(bl), "156")
+
+        # sysfs.read_int / read_float must never raise OverflowError or leak NaN/Inf.
+        for val in ("inf", "-inf", "nan"):
+            w(self.root, "/sys/class/hwmon/hwmon2/bad_num", val + "\n")
+            self.assertIsNone(sysfs.read_int("/sys/class/hwmon/hwmon2/bad_num"))
+            self.assertIsNone(sysfs.read_float("/sys/class/hwmon/hwmon2/bad_num"))
+
     def test_unknown_machine_is_read_only(self):
         with open(os.path.join(self.root, "proc/device-tree/compatible"), "wb") as f:
             f.write(b"vendor,board\0vendor,soc\0")
@@ -267,12 +328,13 @@ class TestFans(Base):
         with self.assertRaisesRegex(control.Refused, "fan_control=1"):
             fans.set_fan(Machine(), 1, 3000, start_guard=False)
 
-    def _guard(self, max_temp=90):
+    def _guard(self, max_temp=90, *, events=False):
         env = dict(os.environ)
         code = ("import sys; sys.path.insert(0, %r); from aurora_diag import fans, log, sysfs; "
-                "sysfs.ROOT=%r; log.setup(); fans.run_guard(%r, interval=0.1, blind_limit=0.5)"
-                % (os.path.dirname(HERE), self.root, max_temp))
-        return subprocess.Popen([sys.executable, "-c", code], env=env)
+                "sysfs.ROOT=%r; log.setup(stdout_json=%r); fans.run_guard(%r, interval=0.1, blind_limit=0.5)"
+                % (os.path.dirname(HERE), self.root, events, max_temp))
+        return subprocess.Popen([sys.executable, "-c", code], env=env,
+                                stdout=subprocess.PIPE if events else None)
 
     def _wait(self, p, t=10):
         p.wait(timeout=t)
@@ -307,14 +369,73 @@ class TestFans(Base):
         self._wait(p)
         self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
 
-    def test_guard_sigkill_is_bounded_by_restore(self):
+    def test_guard_sigterm_restores_auto(self):
         build(self.root)
         fans.set_fan(Machine(), 1, 3000, lease=60, start_guard=False)
-        p = self._guard()
-        time.sleep(0.3)
-        p.terminate()
-        self._wait(p)
+        with self._guard(events=True) as p:
+            try:
+                # run_guard emits guard_run after installing its signal handlers.
+                self.assertTrue(select.select([p.stdout], [], [], 10)[0], "guard startup timed out")
+                self.assertEqual(json.loads(p.stdout.readline())["event"], "guard_run")
+                p.terminate()
+                self.assertEqual(p.wait(timeout=10), 0)
+            finally:
+                if p.poll() is None:
+                    p.kill()
         self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
+        self.assertTrue(any(e["event"] == "guard_exit" and e["reason"] == "signal %d" % signal.SIGTERM
+                            for e in self.logs()))
+
+    def test_nonfinite_and_invalid_fan_limits_refused(self):
+        build(self.root)
+        m = Machine()
+        for bad_temp in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(control.Refused):
+                fans.set_fan(m, 1, 3000, max_temp=bad_temp, start_guard=False)
+        for bad_lease in (0, -5, float("nan"), float("inf")):
+            with self.assertRaises(control.Refused):
+                fans.set_fan(m, 1, 3000, lease=bad_lease, start_guard=False)
+        os.unlink(os.path.join(self.root, "sys/class/hwmon/hwmon2/fan1_min"))
+        with self.assertRaises(control.Refused):
+            fans.set_fan(m, 1, -100, start_guard=False)
+
+    def test_guard_malformed_and_nan_lease_fails_closed(self):
+        build(self.root)
+        m = Machine()
+        for payload in (
+            '{"deadline": NaN, "max_temp": NaN}',
+            '{"deadline": 1e30, "max_temp": NaN}',
+            '["not", "a", "dict"]',
+        ):
+            fans.set_fan(m, 1, 3000, lease=60, start_guard=False)
+            with open(fans._lease_path(), "w") as f:
+                f.write(payload)
+            p = self._guard()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                self.fail("guard did not fail closed for lease payload: %s" % payload)
+            self.assertEqual(p.returncode, 0, "guard crashed for lease payload: %s" % payload)
+            self.assertEqual(sysfs.read("/sys/class/hwmon/hwmon2/fan1_target"), "0")
+
+    def test_duplicate_die_sensor_names_not_masked(self):
+        build(self.root, die=96000)
+        z2 = "/sys/class/thermal/thermal_zone2"
+        w(self.root, z2 + "/type", "cpu-die-thermal\n", 0o444)
+        w(self.root, z2 + "/temp", "45000\n", 0o444)
+        h = "/sys/class/hwmon/hwmon2"
+        w(self.root, h + "/temp2_label", "CPU Die\n", 0o444)
+        w(self.root, h + "/temp2_input", "97000\n", 0o444)
+        w(self.root, h + "/temp3_label", "CPU Die\n", 0o444)
+        w(self.root, h + "/temp3_input", "40000\n", 0o444)
+        temps = fans.die_temps()
+        self.assertGreaterEqual(len(temps), 4)
+        _, hot = fans.hottest()
+        self.assertEqual(hot, 97.0)
+        with self.assertRaisesRegex(control.Refused, "limit"):
+            fans.set_fan(Machine(), 1, 3000, start_guard=False)
 
 
 if __name__ == "__main__":

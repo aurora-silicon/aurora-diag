@@ -15,6 +15,7 @@ so there is nothing left to restore.
 import fcntl
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -42,7 +43,7 @@ DENY_PATHS = [
     (re.compile(r"^/run/speakerguardd|^/var/lib/speakersafetyd"), "speaker protection state is read-only"),
     (re.compile(r"^/sys/class/sound/|/sound/card\d+/|/sound/"), "sound devices are read-only (speaker protection)"),
     (re.compile(r"^/sys/firmware/"), "firmware interfaces (EFI vars, DT) are read-only: boot chain"),
-    (re.compile(r"^/sys/(class|block)/(block|mtd|nvmem)\b|^/sys/bus/(nvmem|spi|mtd)/|^/sys/block/"), "storage, NVRAM and SPI NOR are read-only: boot chain"),
+    (re.compile(r"^/sys/(class|block)/(block|mtd|nvmem)\b|^/sys/bus/(nvmem|spi|mtd)/|^/sys/block/|/(block|mtd|nvmem)/"), "storage, NVRAM and SPI NOR are read-only: boot chain"),
     (re.compile(r"^/dev/"), "device nodes are not written through the generic path"),
     (re.compile(r"^/sys/kernel/debug/"), "debugfs is read-only in this tool"),
     (re.compile(r"^/sys/power/"), "suspend and hibernation controls are actions, not settings"),
@@ -61,29 +62,36 @@ def refusal(path, machine=None, allow_unknown=False):
     """None if the policy allows writing this path, else the reason."""
     if machine is not None and not machine.known and not allow_unknown:
         return "not an Apple silicon device tree (%s): read-only unless --allow-unknown" % (machine.board,)
+    if not isinstance(path, str) or "\0" in path:
+        return "only /sys attributes and ALSA controls can be changed"
     if path.startswith("alsa:"):
         return None  # checked by name in alsa_refusal()
-    if not (path.startswith("/sys/")):
+    if not path.startswith("/sys/"):
         return "only /sys attributes and ALSA controls can be changed"
-    # Judge the path as given and as the kernel resolves it, so a
-    # /sys/devices/... spelling cannot dodge a /sys/class/... rule.
+    norm = posixpath.normpath(path)
+    if norm.startswith("//"):
+        norm = "/" + norm.lstrip("/")
+    # Judge the path as given, lexically normalised, and as the kernel resolves
+    # it, so //, /./, /../, symlinks, or /sys/devices/... spellings cannot dodge
+    # a /sys/class/..., /sys/module/... or thermal trip-point rule.
     real = sysfs.realpath(path)
-    for p in (path, real):
+    for p in (path, norm, real):
         if not p.startswith("/sys/"):
             return "only /sys attributes and ALSA controls can be changed"
         for rx, why in DENY_PATHS:
             if rx.search(p):
                 return why
-    m = re.match(r"^/sys/module/([^/]+)/parameters/([^/]+)$", path)
-    if m and DENY_PARAMS.search("%s.%s" % m.groups()):
-        if m.group(2) == "fan_control":
-            return "macsmc_hwmon.fan_control only takes effect at probe and taints the kernel: boot with macsmc_hwmon.fan_control=1"
-        return "module parameter %s.%s is read-only (speaker, boot chain or probe-time safety)" % m.groups()
-    m = re.match(r"^(.*/thermal_zone\d+)/trip_point_(\d+)_(temp|hyst)$", path)
-    if m:
-        typ = sysfs.read("%s/trip_point_%s_type" % (m.group(1), m.group(2)))
-        if typ in ("critical", "hot"):
-            return "critical and hot trip points are read-only"
+    for p in (norm, real):
+        m = re.match(r"^/sys/module/([^/]+)/parameters/([^/]+)$", p)
+        if m and DENY_PARAMS.search("%s.%s" % m.groups()):
+            if m.group(2) == "fan_control":
+                return "macsmc_hwmon.fan_control only takes effect at probe and taints the kernel: boot with macsmc_hwmon.fan_control=1"
+            return "module parameter %s.%s is read-only (speaker, boot chain or probe-time safety)" % m.groups()
+        m = re.match(r"^(.*/thermal_zone\d+)/trip_point_(\d+)_(temp|hyst)$", p)
+        if m:
+            typ = sysfs.read("%s/trip_point_%s_type" % (m.group(1), m.group(2)))
+            if typ in ("critical", "hot"):
+                return "critical and hot trip points are read-only"
     return None
 
 
@@ -110,15 +118,21 @@ class Journal:
         self.f.seek(0)
         text = self.f.read()
         try:
-            self.entries = json.loads(text) if text.strip() else []
+            data = json.loads(text) if text.strip() else []
         except ValueError:
-            self.entries = []
+            data = []
+        self.entries = [
+            e for e in data
+            if isinstance(e, dict) and isinstance(e.get("key"), str)
+            and isinstance(e.get("kind"), str) and "restore" in e
+        ] if isinstance(data, list) else []
         return self
 
     def save(self):
+        payload = json.dumps(self.entries, indent=1)
         self.f.seek(0)
         self.f.truncate()
-        json.dump(self.entries, self.f, indent=1)
+        self.f.write(payload)
         self.f.flush()
         os.fsync(self.f.fileno())
 
@@ -213,7 +227,10 @@ def _numeq(a, b):
 def _amixer(*args):
     if not shutil.which("amixer"):
         raise Refused("amixer is not installed")
-    r = subprocess.run(["amixer"] + list(args), capture_output=True, text=True, timeout=5)
+    try:
+        r = subprocess.run(["amixer"] + list(args), capture_output=True, text=True, timeout=5)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise Refused("amixer failed: %s" % e)
     if r.returncode != 0:
         raise Refused("amixer failed: %s" % r.stderr.strip())
     return r.stdout

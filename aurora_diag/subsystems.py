@@ -47,6 +47,50 @@ INFRA = re.compile(r"^(iommu|dart|mailbox|interrupt-controller|pinctrl|power-man
                    r"framebuffer|soc|arm-io|smc-gpio|apcie-.*|reboot|rtc|hwmon)$")
 
 
+_SPI_CHILD_ROLES = (
+    (("panel-timing-controller", "dp855", "backlight", "panel"), "panel control"),
+    (("hid-transport", "keyboard", "trackpad"), "keyboard, trackpad"),
+    (("fingerprint", "mesa-fingerprint"), "Touch ID"),
+    (("flash", "spi-nor"), "NOR flash"),
+)
+
+
+def _spi_title(dtp):
+    """Derive an SPI controller's readable title from its DT child nodes so
+    panel/backlight, input, Touch ID, and NOR SPI buses are distinguishable."""
+    roles = []
+    fallback_children = []
+    for entry in sysfs.listdir(dtp):
+        child = dtp + "/" + entry
+        if not sysfs.isdir(child):
+            continue
+        compat = _strings(child + "/compatible")
+        if not compat and "@" not in entry:
+            continue
+        cbase = _base(entry)
+        hay = " ".join([cbase] + compat).lower()
+        matched = False
+        for needles, role in _SPI_CHILD_ROLES:
+            if any(n in hay for n in needles):
+                if role not in roles:
+                    roles.append(role)
+                matched = True
+                break
+        if not matched and cbase not in fallback_children:
+            fallback_children.append(cbase)
+    if roles:
+        return "SPI (%s)" % ", ".join(roles)
+    if fallback_children:
+        return "SPI (%s)" % ", ".join(fallback_children)
+    return BLOCK_TITLES["spi"]
+
+
+def _block_title(base, dtp):
+    if base == "spi":
+        return _spi_title(dtp)
+    return BLOCK_TITLES.get(base)
+
+
 def _node_name(dt_rel):
     return dt_rel.rsplit("/", 1)[-1]
 
@@ -153,12 +197,24 @@ def dmesg(levels="emerg,alert,crit,err"):
     return lines
 
 
-def _last(lines, needles):
+BENIGN_PROBLEMS = [
+    re.compile(r"apple-dcp\b.*AFK\[ep:\d+\]: unable to match service \S+ on channel \d+"),
+]
+
+
+def _is_benign_problem(line):
+    return any(rx.search(line) for rx in BENIGN_PROBLEMS)
+
+
+def _last(lines, needles, ignore_benign=False):
     if not lines:
         return None
     for line in reversed(lines):
         if any(n in line for n in needles if n):
-            return clean(line)
+            cleaned = clean(line)
+            if ignore_benign and _is_benign_problem(cleaned):
+                continue
+            return cleaned
     return None
 
 
@@ -217,7 +273,7 @@ def subsystems():
         dtp = DT_BASE + "/" + rel
         compat = _strings(dtp + "/compatible")
         st = _status(dtp)
-        rec = {"node": rel, "name": name, "block": base, "title": BLOCK_TITLES.get(base),
+        rec = {"node": rel, "name": name, "block": base, "title": _block_title(base, dtp),
                "kind": "infra" if (INFRA.match(base) or base not in BLOCK_TITLES) else "block",
                "compatible": compat, "dt_status": st}
         fw = sysfs.dt_value(dtp + "/apple,firmware-version")
@@ -236,13 +292,47 @@ def subsystems():
             rec["class_devices"] = ["%s/%s" % (c, n) for c, n, _ in kids]
             rec["class_device_ids"] = identity.collect(classes, dev)
             rec["dev_nodes"] = sorted({dn for _, _, dn in kids if dn})
-            rec["last_problem"] = _last(errs, [dname])
+            rec["last_problem"] = _last(errs, [dname], ignore_benign=True)
             rec["last_warning"] = _last(warns, [dname])
             rec["firmware_log"] = _firmware_line(allmsg, dname)
         rec["state"] = _state(rec)
         out.append(rec)
-    out.extend(pci_functions(classes, errs))
+    out.extend(pci_functions(classes, errs, defer))
     return out
+
+
+_CENTAURI_ALPHA = "pci106b,1902"
+_CENTAURI_T6050_DRIVER = "apple_centauri_t6050"
+_PCI_FN1 = re.compile(r"^([0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\.1$")
+
+
+def _centauri_t6050_sibling_owner(rec):
+    """On T6050, apple_centauri_t6050 binds PCI function 0 (0x1900/0x1901)
+    and owns function 1 (pci106b,1902)'s BAR0, IOMMU/DMA, PM domain, and
+    MSIs directly (drivers/net/wireless/apple/centauri/t6050/centauri_pci.c
+    never binds fn != 0). Report fn1 as managed when fn0 is bound to it
+    and fn1 is not deferred; non-T6050 Macs bind 0x1902 directly."""
+    if rec.get("deferred") or _CENTAURI_ALPHA not in (rec.get("compatible") or ()):
+        return None
+    m = _PCI_FN1.fullmatch(rec.get("device") or "")
+    if not m:
+        return None
+    sib = m.group(1) + ".0"
+    drv = sysfs.basename_of_link("/sys/bus/pci/devices/%s/driver" % sib)
+    if drv == _CENTAURI_T6050_DRIVER:
+        return drv, sib
+    return None
+
+
+def _is_ondemand_usb4_tunnel(node):
+    """DT children under usb4-pcie-tunnel-* containers (which carry no
+    compatible and are not populated at boot) are instantiated on demand
+    by the Thunderbolt/USB4 driver when a PCIe tunnel is established."""
+    parts = (node or "").split("/")
+    if len(parts) < 2 or not parts[-2].startswith("usb4-pcie-tunnel-"):
+        return False
+    parent_dt = DT_BASE + "/" + "/".join(parts[:-1])
+    return not sysfs.exists(parent_dt + "/compatible")
 
 
 def _state(rec):
@@ -250,15 +340,23 @@ def _state(rec):
     if rec["dt_status"] not in ("okay", "ok"):
         return {"level": "off", "why": "disabled in the device tree (%s)" % rec["dt_status"]}
     if "device" not in rec:
+        if _is_ondemand_usb4_tunnel(rec.get("node")):
+            return {"level": "off", "why": "USB4 PCIe tunnel inactive (populated on demand)"}
         return {"level": "warn", "why": "no Linux device for this node (no driver matches its compatible)"}
     if not rec.get("driver"):
+        owner = _centauri_t6050_sibling_owner(rec)
+        if owner:
+            drv, sib = owner
+            if rec.get("last_problem"):
+                return {"level": "warn", "why": "managed by %s on %s; kernel error: %s" % (drv, sib, rec["last_problem"][:160])}
+            return {"level": "ok", "why": "managed by %s on %s" % (drv, sib)}
         return {"level": "fail", "why": "not bound%s" % ((": " + rec["deferred"]) if rec.get("deferred") else "")}
     if rec.get("last_problem"):
         return {"level": "warn", "why": "bound to %s; kernel error: %s" % (rec["driver"], rec["last_problem"][:160])}
     return {"level": "ok", "why": "bound to %s" % rec["driver"]}
 
 
-def pci_functions(classes, errs):
+def pci_functions(classes, errs, defer=None):
     out = []
     base = "/sys/bus/pci/devices"
     for f in sysfs.listdir(base):
@@ -280,6 +378,8 @@ def pci_functions(classes, errs):
                "class_device_ids": identity.collect(classes, real),
                "dev_nodes": sorted({dn for _, _, dn in kids if dn}),
                "last_problem": _last(errs, [f, drv] if drv else [f])}
+        if not drv and defer and f in defer:
+            rec["deferred"] = defer[f]
         rec["state"] = _state(rec)
         out.append(rec)
     return out

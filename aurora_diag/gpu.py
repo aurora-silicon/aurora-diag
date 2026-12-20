@@ -17,6 +17,7 @@ import ctypes
 import fcntl
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -39,7 +40,10 @@ def _reading(id_, attr, value, unit=None, label=None, path=None, dev=None, writa
 
 def _num(v):
     try:
-        return int(v, 0) if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", v) else float(v)
+        if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", v):
+            return int(v, 0)
+        f = float(v)
+        return f if math.isfinite(f) else v
     except (TypeError, ValueError):
         return v
 
@@ -127,6 +131,61 @@ def gpus():
     return [d for d in drm_devices().values() if d["has_render"]]
 
 
+def is_agx(dev):
+    """The platform driver and DRM_IOCTL_VERSION need not use the same name."""
+    driver = dev.get("driver") or ""
+    return (driver == "drm_aurora" or driver.startswith(("aurora", "asahi"))
+            or (dev.get("kernel_driver") or {}).get("name") == "aurora-agx")
+
+
+def matches_client(dev, driver):
+    if not driver:
+        return False
+    # fdinfo reports the DRM name even when the render node cannot be opened.
+    return (driver == dev.get("driver") or driver == (dev.get("kernel_driver") or {}).get("name")
+            or (dev.get("driver") == "drm_aurora" and driver == "aurora-agx"))
+
+
+def agx_checks(dev):
+    """Bounded sysfs probes shared by check and suite gpu, including --no-api."""
+    if not is_agx(dev):
+        return
+    node = dev.get("render_node")
+    if node and not sysfs.exists(node):
+        yield "render_node", "fail", "%s registered in sysfs but missing from /dev/dri" % node
+    for attr in ("gpu_memory", "agx_stats"):
+        path = dev["path"] + "/" + attr
+        if not sysfs.exists(path):
+            yield attr, "warn" if dev.get("driver") == "drm_aurora" else "skip", "%s not exposed" % path
+            continue
+        text = sysfs.read_timeout(path, timeout=1)
+        if text is None:
+            yield attr, "warn", "%s unreadable or timed out" % path
+            continue
+        kv = _kv(text)
+        if attr == "gpu_memory":
+            fields = ("user_resident", "user_committed", "user_unreclaimable", "kernel_resident", "limit")
+            parts = ["%s %.1f MiB" % (key, kv[key] / 2**20) for key in fields
+                     if isinstance(kv.get(key), int) and kv[key] >= 0]
+        else:
+            parts = []
+            status, util = kv.get("utilisation_status"), kv.get("util_device_percent")
+            if status == "valid" and isinstance(util, (float, int)) and 0 <= util <= 100:
+                parts.append("%g%% busy" % util)
+            elif status in ("stale", "unavailable", "unsupported"):
+                parts.append("utilisation " + status)
+            elif status is not None:
+                yield attr, "warn", "%s invalid utilisation sample" % path
+                continue
+            for key in ("busy_ns", "pstate", "achieved_frequency_hz", "utilisation_samples"):
+                if isinstance(kv.get(key), int) and kv[key] >= 0:
+                    parts.append("%s %d" % (key, kv[key]))
+        if parts:
+            yield attr, "pass", ", ".join(parts)
+        else:
+            yield attr, "warn", "%s has no recognised readings" % path
+
+
 # Driver attributes in the device directory that are not the driver's own.
 _GENERIC = {"driver", "driver_override", "modalias", "uevent", "of_node", "subsystem", "power",
             "drm", "waiting_for_supplier", "consumers", "suppliers"}
@@ -176,18 +235,22 @@ _busy = {}
 def utilisation(dev, stats):
     """Busy percentage from the driver's busy_ns counter over the time since
     the last call (or over a 200 ms window on the first call)."""
-    if "busy_ns" not in stats or not isinstance(stats["busy_ns"], int):
+    first = stats.get("busy_ns")
+    if isinstance(first, bool) or not isinstance(first, int):
         return None
     key = dev["path"]
     now = time.monotonic_ns()
     prev = _busy.get(key)
     if prev is None:
         time.sleep(0.2)
-        again = _kv(sysfs.read(dev["path"] + "/agx_stats"))
-        prev = (now, stats["busy_ns"])
-        now, busy = time.monotonic_ns(), again.get("busy_ns", stats["busy_ns"])
+        again = _kv(sysfs.read_timeout(dev["path"] + "/agx_stats", timeout=1))
+        prev = (now, first)
+        now = time.monotonic_ns()
+        busy = again.get("busy_ns")
+        if isinstance(busy, bool) or not isinstance(busy, int):
+            return None
     else:
-        busy = stats["busy_ns"]
+        busy = first
     _busy[key] = (now, busy)
     dt = now - prev[0]
     if dt <= 0:
@@ -370,7 +433,7 @@ def readings(live_only=False):
             out.append(_reading("%s.temp.%s" % (pre, lab.replace(" ", "_")), "temp", t, "C", lab, dev=name))
         if not live_only:
             for p in per_process():
-                if p["driver"] != dev["driver"]:
+                if not matches_client(dev, p["driver"]):
                     continue
                 out.append(_reading("%s.client.%s-%d" % (pre, p["comm"], p["pid"]), "client",
                                     round(p["resident_KiB"] / 1024.0, 1), "MiB",
@@ -399,7 +462,8 @@ def _env():
 
 def _run(cmd, env=None, cwd=None, timeout=TOOL_TIMEOUT):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=env, cwd=cwd)
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.SubprocessError) as e:
         return None, "", str(e)
@@ -492,11 +556,17 @@ def vulkan():
     return res
 
 
+def _as_dict(val):
+    return val if isinstance(val, dict) else {}
+
+
 def _profile_summary(prof):
-    cap = prof.get("capabilities", {}).get("device", {})
-    props = cap.get("properties", {})
-    core = props.get("VkPhysicalDeviceProperties", {})
-    feats = cap.get("features", {})
+    if not isinstance(prof, dict):
+        raise ValueError("malformed Vulkan profile JSON")
+    cap = _as_dict(_as_dict(prof.get("capabilities")).get("device"))
+    props = _as_dict(cap.get("properties"))
+    core = _as_dict(props.get("VkPhysicalDeviceProperties"))
+    feats = _as_dict(cap.get("features"))
     on, total = _count_features(feats)
     values = {}
     for struct in feats.values():
@@ -504,19 +574,23 @@ def _profile_summary(prof):
             for k, v in struct.items():
                 if isinstance(v, bool):
                     values[k] = values.get(k, False) or v
-    exts = cap.get("extensions", {})
-    v12 = props.get("VkPhysicalDeviceVulkan12Properties", {})
+    exts = _as_dict(cap.get("extensions"))
+    v12 = _as_dict(props.get("VkPhysicalDeviceVulkan12Properties"))
+    qfam = cap.get("queueFamiliesProperties")
+    if not isinstance(qfam, list):
+        qfam = []
+    formats = _as_dict(cap.get("formats"))
     out = {
         "extension_count": len(exts),
         "extensions": sorted(exts),
         "features_enabled": on,
         "features_total": total,
         "feature_structs": len(feats),
-        "core_features_disabled": sorted(k for k, v in feats.get("VkPhysicalDeviceFeatures", {}).items() if v is False),
-        "limits": core.get("limits", {}),
-        "sparse": core.get("sparseProperties", {}),
-        "queue_families": [q.get("VkQueueFamilyProperties", q) for q in cap.get("queueFamiliesProperties", [])],
-        "format_count": len(cap.get("formats", {})),
+        "core_features_disabled": sorted(k for k, v in _as_dict(feats.get("VkPhysicalDeviceFeatures")).items() if v is False),
+        "limits": _as_dict(core.get("limits")),
+        "sparse": _as_dict(core.get("sparseProperties")),
+        "queue_families": [q.get("VkQueueFamilyProperties", q) if isinstance(q, dict) else q for q in qfam],
+        "format_count": len(formats),
         "feature_values": values,
     }
     if v12:
@@ -525,7 +599,7 @@ def _profile_summary(prof):
             cv = "%s.%s.%s.%s" % (cv.get("major"), cv.get("minor"), cv.get("subminor"), cv.get("patch"))
         out["conformance"] = cv
     drm = props.get("VkPhysicalDeviceDrmPropertiesEXT")
-    if drm:
+    if isinstance(drm, dict) and drm:
         out["drm"] = drm
     return out
 
@@ -570,6 +644,18 @@ def zink_forced():
     return out
 
 
+def aurora_libraries():
+    """Installed loader files, independent of which GPU the desktop selected."""
+    files = {}
+    for lib in ("libvulkan_aurora.so", "libvulkan_asahi.so", "dri/aurora-agx_drv_video.so"):
+        for directory in ("/usr/lib", "/usr/lib64", "/usr/lib/aarch64-linux-gnu", "/run/opengl-driver/lib"):
+            path = directory + "/" + lib
+            if os.path.isfile(sysfs.root(path)):
+                files[os.path.basename(lib)] = path
+                break
+    return files
+
+
 def mesa():
     """Installed Mesa: the Vulkan ICDs and the packages that own them."""
     icds = []
@@ -580,10 +666,14 @@ def mesa():
                     j = json.load(fh)
             except (OSError, ValueError):
                 continue
-            icd = j.get("ICD", {})
+            if not isinstance(j, dict):
+                continue
+            icd = j.get("ICD")
+            if not isinstance(icd, dict):
+                continue
             icds.append({"file": sysfs.unroot(f), "library": icd.get("library_path"), "api": icd.get("api_version")})
     pkgs = {}
-    owner_of = [i["library"] for i in icds if i.get("library", "").startswith("/")]
+    owner_of = [i["library"] for i in icds if isinstance(i.get("library"), str) and i["library"].startswith("/")]
     for lib in glob.glob("/usr/lib*/libEGL_mesa.so*")[:1] + glob.glob("/usr/lib*/dri/*_dri.so")[:1]:
         owner_of.append(lib)
     for lib in owner_of:
@@ -597,7 +687,7 @@ def mesa():
             pkgs[lib] = o.strip()
     if not owner_of and os.path.isdir("/run/opengl-driver"):
         pkgs["/run/opengl-driver"] = os.path.realpath("/run/opengl-driver")
-    return {"vulkan_icds": icds, "packages": pkgs}
+    return {"vulkan_icds": icds, "packages": pkgs, "aurora_libraries": aurora_libraries()}
 
 
 def api_readings(vk=None, gli=None):

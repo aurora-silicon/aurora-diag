@@ -56,7 +56,6 @@ def run(start=(), seconds=None, show_picture=True):
     finally:
         if "win" in state:
             state["win"].stop_all()
-            state["win"].watch.stop()
     return rc
 
 
@@ -244,8 +243,7 @@ class Window:
         self.Gtk, self.GLib = Gtk, GLib
         self.inv = pd.inventory()
         self.mics = pd.find_mics()
-        self.watch = pd.ShellWatch()
-        self.watch.start()
+        self.cam_node = self.inv[pd.CAMERA]["devices"][0].get("node") if self.inv[pd.CAMERA]["available"] else None
         self.win = Gtk.ApplicationWindow(application=app, title="Privacy indicator demo")
         self.win.set_default_size(760, 900)
         self.win.connect("close-request", lambda *a: (self.stop_all(), False)[1])
@@ -271,10 +269,10 @@ class Window:
         ind.append(t)
         self.chips = Gtk.Box(spacing=6)
         ind.append(self.chips)
+        self.indicator = Gtk.Label(xalign=0, wrap=True, selectable=True)
         self.kernel = Gtk.Label(xalign=0, wrap=True, selectable=True)
-        self.shell = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        ind.append(self.indicator)
         ind.append(self.kernel)
-        ind.append(self.shell)
         box.append(ind)
 
         self.rows = [Row(self, k, Gtk) for k in (pd.CAMERA, pd.MIC_HQ, pd.MIC_LP)]
@@ -321,8 +319,15 @@ class Window:
                 self.chips.append(lab)
             if len(cols) > 1:
                 self.chips.append(Gtk.Label(label="(split)"))
-        self.kernel.set_label("Kernel reports: " + pd.kernel_text(pd.kernel_report(self.mics)))
-        self.shell.set_label("Desktop indicator (GNOME Shell) shows: " + pd.shell_text(self.watch))
+        rep = pd.kernel_report(self.mics, cam_node=self.cam_node)
+        ind_line = "Kernel indicator: " + pd.indicator_text(rep)
+        pol = rep.get("policy") or {}
+        if (pd.CAMERA in active and rep.get("indicator") is not None
+                and rep.get("camera_indicator") == "none"
+                and pol.get("mode") and pol.get("camera") == "auto"):
+            ind_line += " (camera uses its hardware light; set capture_privacy.camera=on for an on-screen camera indicator)"
+        self.indicator.set_label(ind_line)
+        self.kernel.set_label("Kernel devices: " + pd.kernel_text(rep))
 
     def stop_all(self):
         for r in self.rows:

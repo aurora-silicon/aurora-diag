@@ -446,10 +446,26 @@ def cmd_status(args, m):
     from . import status
     doc = status.build(m, api=not args.no_api)
     log.event("status", counts=doc["counts"], fleet=doc["software"]["kernel"].get("fleet"), elapsed_s=doc["elapsed_s"])
+    if getattr(args, "upload_dry_run", False):
+        from . import telemetry
+        try:
+            event = telemetry.submit_status(doc, url=args.upload_url, dry_run=True)
+        except (ValueError, RuntimeError) as e:
+            print("aurora-diag: %s" % e, file=sys.stderr)
+            return 2
+        print(json.dumps(event, indent=2, ensure_ascii=False, default=str))
+        return 0
     if args.json:
         print(json.dumps(doc, default=str))
     else:
         sys.stdout.write(status.text(doc))
+    if getattr(args, "upload", False):
+        from . import telemetry
+        try:
+            telemetry.submit_status(doc, url=args.upload_url, yes=bool(args.yes))
+        except (ValueError, RuntimeError) as e:
+            print("aurora-diag: %s" % e, file=sys.stderr)
+            return 2
     return status.exit_code(doc)
 
 
@@ -799,6 +815,85 @@ def cmd_irq_watch(args, m):
                    for s in doc["readings"]) else 0
 
 
+def cmd_suite(args, m):
+    from . import suite, suites
+    if args.list:
+        avail = [
+            {"name": mod.NAME, "title": mod.TITLE, "description": mod.DESCRIPTION, "cells": list(mod.CELLS)}
+            for mod in suites.discover()
+        ]
+        if args.json:
+            print(json.dumps({"schema": "aurora-diag/suite-list", "version": 1, "suites": avail}, default=str))
+        else:
+            for s in avail:
+                print("%-10s %-24s cells=%-28s %s" % (
+                    s["name"], s["title"], ",".join(s["cells"]), s["description"]))
+        return 0
+    if args.sleep_seconds < 5 or args.sleep_seconds > 60:
+        raise ValueError("--sleep-seconds must be between 5 and 60")
+    opts = suite.default_options(
+        timeout=args.timeout,
+        no_api=args.no_api,
+        audible=args.audible,
+        owner_allow_audible=bool(args.owner_allow_audible or os.environ.get("AURORA_DIAG_OWNER_ALLOW_AUDIBLE") == "1"),
+        sleep=args.sleep,
+        sleep_mode=args.sleep_mode,
+        sleep_seconds=args.sleep_seconds,
+    )
+    doc = suite.run_suites(m, names=args.names or None, options=opts)
+    paths = suite.write(doc, args.output) if args.output else None
+    log.event("suite", board=doc.get("board"), result=doc["result"], exit=doc["exit"],
+              counts=doc["counts"], suites=list((doc.get("suites") or {}).keys()),
+              files=paths, elapsed_s=doc["elapsed_s"])
+    if args.json:
+        print(json.dumps(doc, default=str))
+    else:
+        sys.stdout.write(suite.render(doc, verbose=args.verbose))
+        if paths:
+            print("written: %s %s" % paths, file=sys.stderr)
+    return doc["exit"]
+
+
+def cmd_gate(args, m):
+    from . import gates
+    sub = args.gate_cmd or "all"
+    if sub == "flatpak":
+        from .flatpak_gate import gate_flatpak
+        doc = gate_flatpak(m, args.ref)
+    elif sub == "session":
+        from .session_gate import gate_session
+        doc = gate_session(m, args.kind, args.pid)
+    elif sub in ("platform", "shipping"):
+        from .platform_gate import gate_platform
+        opts = dict(outputs=args.require_output, require_mtp=args.require_mtp, require_clpc=args.require_clpc,
+                    before=args.after_usb[0] if args.after_usb else args.after_sleep, mode=args.sleep_mode,
+                    reconnect=args.after_usb[1] if args.after_usb else None)
+        if sub == "shipping":
+            doc = gates.gate_all(m, platform=opts, duration=args.seconds)
+        else:
+            doc = gate_platform(m, **opts)
+    elif sub == "gpu-scale":
+        doc = gates.gate_gpu_scale(m, timeout=args.timeout)
+    elif sub == "video":
+        doc = gates.gate_video(m, timeout=args.timeout)
+    elif sub == "power":
+        doc = gates.gate_power(m, duration=args.seconds, max_pstr_w=args.max_watts, scenario=args.scenario)
+    elif sub == "display":
+        doc = gates.gate_display(m, require_external=args.require_external)
+    else:
+        doc = gates.gate_all(m, timeout=getattr(args, "timeout", 15.0),
+                             duration=getattr(args, "seconds", 30.0),
+                             max_pstr_w=getattr(args, "max_watts", None),
+                             require_external=getattr(args, "require_external", False))
+    log.event("gate", gate=doc["gate"], result=doc["result"], exit=doc["exit"],
+              counts=doc["counts"], elapsed_s=doc["elapsed_s"])
+    if args.json:
+        print(json.dumps(doc, default=str))
+    else:
+        sys.stdout.write(gates.render(doc))
+    return doc["exit"]
+
+
 def parser():
     p = argparse.ArgumentParser(prog="aurora-diag", description=__doc__.splitlines()[0])
     p.add_argument("--version", action="version", version="aurora-diag " + __version__)
@@ -896,6 +991,14 @@ def parser():
                    help="keep host and user names, MAC/IP addresses, serial, Wi-Fi names and UUIDs (local use only)")
     x = sub.add_parser("status", help="what works: kernel, fleet, boot chain, firmware, each block reported vs working, GPU APIs, services")
     x.add_argument("--no-api", action="store_true", help="skip Vulkan and GL")
+    x.add_argument("--upload", action="store_true",
+                   help="optionally upload redacted device qualification status to Aurora Silicon telemetry (prompts unless --yes)")
+    x.add_argument("--upload-dry-run", action="store_true",
+                   help="print the redacted telemetry upload envelope without sending any network request")
+    x.add_argument("--upload-url", metavar="URL",
+                   help="override the telemetry ingest URL (default: https://telemetry.aurorasilicon.org/v1/events)")
+    x.add_argument("--yes", action="store_true",
+                   help="skip interactive confirmation when --upload is passed")
     x = sub.add_parser("gpu", help="GPU: DRM devices, driver stats, clients, Mesa, Vulkan, GL")
     x.add_argument("--no-api", action="store_true", help="skip Vulkan and GL")
     x = sub.add_parser("check", help="pass/warn/fail per subsystem, service and probe; exit 0/1/2")
@@ -969,6 +1072,56 @@ def parser():
     x.add_argument("--no-listen", action="store_true", help="skip the optional listening step (no prompt, no sound)")
     x.add_argument("--user", help="the desktop user whose PipeWire session to read (default: the sudo user)")
     x.add_argument("--out", help="report path without extension (default: ~user/aurora-dj-check-<time>)")
+
+    x = sub.add_parser("suite", help="read-only integration verification suites with hardware-validation cell output; exit 0/1/2")
+    x.add_argument("names", nargs="*", help="suite names to run (default: all registered suites)")
+    x.add_argument("--list", action="store_true", help="list available suites and their hardware-validation cell IDs")
+    x.add_argument("--timeout", type=float, default=15.0, help="per-probe deadline in seconds (default 15)")
+    x.add_argument("--no-api", action="store_true", help="skip GL/Vulkan/gpubench smoke probes")
+    x.add_argument("--audible", action="store_true", help="opt-in audio playback check (requires --owner-allow-audible and active speakerguardd v2)")
+    x.add_argument("--owner-allow-audible", action="store_true", help="confirm the machine owner permits audible playback")
+    x.add_argument("--sleep", action="store_true", help="opt-in actual suspend/resume test using the PMU RTC (disabled by default)")
+    x.add_argument("--sleep-mode", choices=("s2idle", "deep"), default="s2idle", help="mem_sleep mode when --sleep is set (default s2idle)")
+    x.add_argument("--sleep-seconds", type=int, default=15, help="RTC wake timer in seconds for --sleep (5..60, default 15)")
+    x.add_argument("-o", "--output", metavar="DIR", help="also write redacted <board>-suite.json and <board>-suite.txt into DIR")
+    x.add_argument("-v", "--verbose", action="store_true", help="show skipped checks in human output")
+
+    g = sub.add_parser("gate", help="shipping validation gates (shipping, flatpak, session, platform, gpu-scale, video, power, display, all); exit 0/1/2")
+    gs = g.add_subparsers(dest="gate_cmd")
+    x = gs.add_parser("flatpak", help="check the renderer in an installed Flatpak sandbox")
+    x.add_argument("ref", help="app ID or org.freedesktop.Platform//branch")
+    x = gs.add_parser("session", help="check the desktop user's running app without collecting its command line")
+    x.add_argument("kind", choices=("browser", "steam", "proton"))
+    x.add_argument("--pid", type=int, required=True, help="application PID owned by the desktop user")
+    from .platform_gate import output_spec
+    shipping = gs.add_parser("shipping", help="run platform, GPU, video, power and display gates")
+    shipping.add_argument("--seconds", type=float, default=10, help="power sampling duration")
+    platform = gs.add_parser("platform", help="read-only boot inventory and optional same-boot resume check")
+    for x in (platform, shipping):
+        x.add_argument("--require-output", action="append", default=[], type=output_spec,
+                       help="repeat for independent active outputs, e.g. dcp:DP:3840x2160@120")
+        x.add_argument("--require-mtp", action="store_true", help="require keyboard and trackpad (automatic on MacBook)")
+        x.add_argument("--require-clpc", action="store_true", help="require a bound CLPC platform device alongside PMP")
+        transition = x.add_mutually_exclusive_group()
+        transition.add_argument("--after-usb", nargs=2, metavar=("BEFORE.json", "PORT"),
+                                help="verify a software reconnect at the named USB port, e.g. 2-1.4")
+        transition.add_argument("--after-sleep", metavar="BEFORE.json", help="compare with pre-sleep platform JSON")
+        x.add_argument("--sleep-mode", choices=("deep", "s2idle"), default="deep", help="expected resume mode")
+    x = gs.add_parser("gpu-scale", help="GPU OPP table, bounded headless workload, busy/fdinfo scaling, 0 new GPU/DART dmesg errors")
+    x.add_argument("--timeout", type=float, default=15.0, help="workload deadline in seconds (default 15)")
+    x = gs.add_parser("video", help="V4L2 discovery, VA-API VLD check, stateless decode & M2M encode, 0 new V4L2/DART dmesg errors")
+    x.add_argument("--timeout", type=float, default=30.0, help="per-probe deadline in seconds (default 30)")
+    x = gs.add_parser("power", help="sample macsmc_hwmon power rails and battery at 1 Hz with optional watt/baseline checks")
+    x.add_argument("--scenario", choices=("idle", "browser", "game", "unspecified"), default="unspecified")
+    x.add_argument("--seconds", type=float, default=30.0, help="sampling duration in seconds (default 30)")
+    x.add_argument("--max-watts", type=float, default=None, help="fail if median Total System Power (PSTR) exceeds this limit")
+    x = gs.add_parser("display", help="internal panel and connected external connectors (EDID, modes, VRR/ProMotion, 0 new DCP/DRM errors)")
+    x.add_argument("--require-external", action="store_true", help="fail if no external display is connected")
+    x = gs.add_parser("all", help="run gpu-scale, video, power and display gates")
+    x.add_argument("--timeout", type=float, default=15.0, help="GPU workload deadline in seconds (default 15)")
+    x.add_argument("--seconds", type=float, default=30.0, help="power sampling duration in seconds (default 30)")
+    x.add_argument("--max-watts", type=float, default=None, help="fail if median Total System Power (PSTR) exceeds this limit")
+    x.add_argument("--require-external", action="store_true", help="fail if no external display is connected")
     return p
 
 
@@ -983,10 +1136,12 @@ COMMANDS = {
     "panic-log": cmd_panic_log,
     "dj-check": cmd_dj_check,
     "irq-watch": cmd_irq_watch,
+    "suite": cmd_suite,
+    "gate": cmd_gate,
 }
 
 
-DOCUMENT_COMMANDS = ("device-report", "panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch")
+DOCUMENT_COMMANDS = ("device-report", "panic-log", "privacy-demo", "mic-standard", "status", "check", "snapshot", "diff", "report", "gpu", "ane", "compare", "clocks", "services", "show", "coverage", "irq-watch", "suite", "gate")
 GLOBAL_FLAGS = ("--json", "--allow-unknown", "--dry-run")
 
 
@@ -1041,7 +1196,7 @@ def main(argv=None):
     except BrokenPipeError:
         return 0
     except (ValueError, OSError) as e:
-        if args.cmd in ("diff", "check", "device-report"):
+        if args.cmd in ("diff", "check", "suite", "device-report"):
             print("aurora-diag: %s" % e, file=sys.stderr)
             return 2
         raise

@@ -28,12 +28,14 @@ class Redactor:
     IPV4 = re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b")
     IPV6 = re.compile(r"\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b")
     UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+    USB_PORT = re.compile(r"[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*")
+    USB_PRODUCT = re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}")
 
     def __init__(self, names=(), hosts=(), secrets=(), ssids=(), uuids=False):
         self.words = []
         self.uuids = uuids
         for h in hosts:
-            if h and h not in ("localhost", "fedora", "archlinux", "nixos"):
+            if h and h.lower() not in ("localhost", "fedora", "archlinux", "nixos", "aurora"):
                 self.words.append((h, "<host>"))
         for n in names:
             if n and len(n) >= 2 and n not in ("root", "gdm", "sddm", "nobody"):
@@ -63,10 +65,33 @@ class Redactor:
         text = self.IPV6.sub("<ip6>", text)
         return text
 
-    def tree(self, obj):
-        """The same document with every string (keys too) redacted."""
+    @classmethod
+    def _is_usb_entry(cls, key, value):
+        if not (isinstance(key, str) and cls.USB_PORT.fullmatch(key) and isinstance(value, dict)):
+            return False
+        if not set(value).issubset({"product", "address"}):
+            return False
+        product = value.get("product")
+        address = value.get("address")
+        if not (isinstance(product, str) and cls.USB_PRODUCT.fullmatch(product)):
+            return False
+        return address is None or (isinstance(address, int) and not isinstance(address, bool))
+
+    def tree(self, obj, _usb_inventory=False):
+        """The same document with every string (keys too) redacted.
+
+        Validated USB bus-port keys inside a structured ``usb`` inventory map
+        are preserved verbatim so 4-level paths like ``3-1.5.4.6`` do not
+        collide under IPv4 redaction, while general IPv4 redaction in logs and
+        other strings stays intact.
+        """
         if isinstance(obj, dict):
-            return {self(k) if isinstance(k, str) else k: self.tree(v) for k, v in obj.items()}
+            out = {}
+            for k, v in obj.items():
+                keep_usb = _usb_inventory and self._is_usb_entry(k, v)
+                key = k if keep_usb else (self(k) if isinstance(k, str) else k)
+                out[key] = self.tree(v, _usb_inventory=(not _usb_inventory and k == "usb" and isinstance(v, dict)))
+            return out
         if isinstance(obj, (list, tuple)):
             return [self.tree(v) for v in obj]
         return self(obj)

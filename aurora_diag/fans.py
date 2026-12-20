@@ -21,6 +21,7 @@ A machine with no fan channels (the MacBook Neo, the Airs) is refused.
 """
 
 import json
+import math
 import os
 import re
 import shlex
@@ -65,6 +66,23 @@ def fan_control_param():
     return sysfs.read("/sys/module/macsmc_hwmon/parameters/fan_control")
 
 
+def _finite_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _add_die_temp(out, key, disambiguated, value):
+    if key not in out:
+        out[key] = value
+    else:
+        out[disambiguated] = value
+
+
 def die_temps():
     """{name: C} for every die-like thermal zone and hwmon temperature."""
     out = {}
@@ -76,7 +94,7 @@ def die_temps():
         if DIE_ZONE.search(typ):
             t = sysfs.read_int(base + "/" + z + "/temp")
             if t is not None:
-                out["zone:" + typ] = t / 1000.0
+                _add_die_temp(out, "zone:" + typ, "zone:%s (%s)" % (typ, z), t / 1000.0)
     hb = "/sys/class/hwmon"
     for h in sysfs.listdir(hb):
         d = hb + "/" + h
@@ -88,7 +106,8 @@ def die_temps():
             if DIE_LABEL.search(label):
                 t = sysfs.read_int("%s/temp%s_input" % (d, m.group(1)))
                 if t is not None:
-                    out["hwmon:" + label] = t / 1000.0
+                    _add_die_temp(out, "hwmon:" + label,
+                                  "hwmon:%s (%s/temp%s)" % (label, h, m.group(1)), t / 1000.0)
     return out
 
 
@@ -107,20 +126,46 @@ def _lease_path():
 
 
 def write_lease(seconds, max_temp):
+    seconds = _finite_number(seconds)
+    max_temp = _finite_number(max_temp)
+    if seconds is None or seconds <= 0:
+        raise ValueError("lease must be a positive finite number of seconds")
+    if max_temp is None:
+        raise ValueError("max_temp must be a finite number")
+    max_temp = min(max_temp, HARD_MAX_TEMP)
     os.makedirs(log.run_dir(), mode=0o700, exist_ok=True)
     tmp = _lease_path() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"deadline": time.monotonic() + seconds, "max_temp": max_temp,
-                   "session": log.session()}, f)
-    os.replace(tmp, _lease_path())
+    try:
+        with open(tmp, "w") as f:
+            json.dump({"deadline": time.monotonic() + seconds, "max_temp": max_temp,
+                       "session": log.session()}, f, allow_nan=False)
+        os.replace(tmp, _lease_path())
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def read_lease():
     try:
         with open(_lease_path()) as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    deadline = _finite_number(data.get("deadline"))
+    if deadline is None:
+        return None
+    if "max_temp" in data:
+        max_temp = _finite_number(data.get("max_temp"))
+        if max_temp is None:
+            return None
+        data["max_temp"] = min(max_temp, HARD_MAX_TEMP)
+    data["deadline"] = deadline
+    return data
 
 
 def fan_entries():
@@ -142,8 +187,16 @@ def set_fan(machine, index, rpm, lease=DEFAULT_LEASE, max_temp=DEFAULT_MAX_TEMP,
             "fan%d_target is read-only: macsmc_hwmon.fan_control=%s. Manual fan control needs the "
             "driver probed with macsmc_hwmon.fan_control=1 (boot parameter; it taints the kernel)"
             % (index, fan_control_param()))
-    max_temp = min(float(max_temp), HARD_MAX_TEMP)
+    max_temp = _finite_number(max_temp)
+    if max_temp is None:
+        raise control.Refused("invalid max_temp: must be a finite number")
+    max_temp = min(max_temp, HARD_MAX_TEMP)
+    if rpm < 0:
+        raise control.Refused("%d rpm is negative" % rpm)
     if rpm != 0:
+        lease = _finite_number(lease)
+        if lease is None or lease <= 0:
+            raise control.Refused("invalid lease: must be a positive finite number of seconds")
         lo, hi = fan["min"], fan["max"]
         if lo is not None and rpm < lo:
             raise control.Refused("%d rpm is under fan%d's minimum %d" % (rpm, index, lo))
@@ -261,6 +314,8 @@ def ensure_guard(lease, max_temp):
         devnull = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(devnull, fd)
+        if devnull > 2:
+            os.close(devnull)
         try:
             run_guard(max_temp)
         finally:
@@ -275,7 +330,7 @@ def ensure_guard(lease, max_temp):
 
 def run_guard(max_temp=DEFAULT_MAX_TEMP, interval=1.0, blind_limit=5.0):
     """The guard loop. Returns once no manual fan is left."""
-    max_temp = min(float(max_temp), HARD_MAX_TEMP)
+    max_temp = _finite_number(max_temp)
     os.makedirs(log.run_dir(), mode=0o700, exist_ok=True)
     pidf = os.path.join(log.run_dir(), "fan-guard.pid")
     with open(pidf, "w") as f:
@@ -287,11 +342,15 @@ def run_guard(max_temp=DEFAULT_MAX_TEMP, interval=1.0, blind_limit=5.0):
 
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
+    if max_temp is not None:
+        max_temp = min(max_temp, HARD_MAX_TEMP)
     log.event("guard_run", max_temp=max_temp)
     blind_since = None
     why = None
     try:
-        while True:
+        if max_temp is None:
+            why = "invalid max_temp"
+        while why is None:
             if stop["why"]:
                 why = stop["why"]
                 break
@@ -299,10 +358,10 @@ def run_guard(max_temp=DEFAULT_MAX_TEMP, interval=1.0, blind_limit=5.0):
                 why = "no manual fans left"
                 break
             lease = read_lease()
-            limit = min(float((lease or {}).get("max_temp", max_temp)), max_temp)
-            if lease is None or time.monotonic() > lease.get("deadline", 0):
+            if lease is None or time.monotonic() > lease["deadline"]:
                 why = "lease expired"
                 break
+            limit = min(lease.get("max_temp", max_temp), max_temp)
             name, t = hottest()
             now = time.monotonic()
             if t is None:

@@ -15,7 +15,13 @@ Every tile opens a live drill-down (click it, or Tab to it and press Enter). The
 
 ## Quick start
 
+For [post-install qualification](docs/SHIPPING.md), run `sudo aurora-diag gate shipping --json`.
+Use `gate platform` for a quick read-only inventory or a before/after sleep comparison.
+The combined suite also runs headless GPU and media workloads.
+
     aurora-diag status                   # what works: kernel, fleet, boot chain, firmware, each block reported vs working
+    aurora-diag suite --json             # read-only integration verification suites with hardware-validation cell output
+    aurora-diag suite --list             # list available verification suites and target cell IDs
     aurora-diag check                    # pass/warn/fail per block and service, exit 0/1/2
     aurora-diag snapshot -o good.json    # remember a known-good boot
     aurora-diag check --expect good.json # after a kernel update: anything missing fails
@@ -42,6 +48,27 @@ Reading needs no privileges, though root sees more (debugfs, dmesg, speakerguard
 - the services behind the hardware: speaker protection, fprintd, the SEP units, sensors, Bluetooth, NetworkManager, power profiles.
 
 The rows come from the same probes as `show` and the dashboard. `--json` prints one document ([docs/SCHEMA.md](docs/SCHEMA.md)); the exit code is 2 when a block is broken or a service failed, 1 when one is partial.
+
+Nothing is uploaded automatically. To optionally share a redacted device qualification snapshot with Aurora Silicon's telemetry collector (`https://telemetry.aurorasilicon.org`), inspect the envelope first or pass `--upload`:
+
+    aurora-diag status --upload-dry-run
+    aurora-diag status --upload
+
+Before uploading, personal identifiers (hostnames, usernames, home paths, serials, Wi-Fi names, MAC/IP addresses and UUIDs) are redacted via `privacy.for_report()`, and `--upload` prompts `[y/N]` unless `--yes` is passed.
+
+## GPU startup and telemetry
+
+For a black screen or a slow login, run `aurora-diag suite boot gpu --no-api`.
+The `boot.gpu_ready` line shows how long `aurora-gpu-ready.service` ran, its
+result and its ordering relative to the display manager. A render-node
+timeout is a warning even when the service exits successfully. Reading
+that message may require access to the system journal.
+
+The GPU suite checks the render node under `/dev/dri` and reads
+`gpu_memory` and `agx_stats` from its device in sysfs. A stale sample can
+mean the GPU is idle. Committed memory and resident memory are labelled
+separately. The library rows show which Vulkan and VA-API files were found.
+Omit `--no-api` to also run the Vulkan, GL and smoke probes.
 
 ## Device support reports
 
@@ -150,7 +177,7 @@ Programs are found, not assumed: PATH, the desktop user's `~/.local/bin` and `~/
     aurora-diag privacy-demo             # the window (also in Demos as "privacy")
     aurora-diag privacy-demo --list      # what this Mac has: camera, main and low-power microphone
 
-A window with three switches: the **camera** (live picture), the **main microphone** (through PipeWire, the processed sgv2 microphone where there is one) and the **low-power microphone**, which desktops hide, so it is opened as a raw ALSA PCM found by its PCM id (`lpai`; the main one is `hpai`), never by card number. Turn them on in any combination and watch the indicator at the top of the screen. The window shows the colours that should light for what is running (red `#CF5665` main microphone, orange `#D98847` low-power microphone, green `#5FC481` camera, split when several run), what the kernel reports (the ISP's `capture_active` where the kernel has it, each microphone PCM's state and owner) and what GNOME Shell's watcher (`aurora-capture-state`) reports.
+A window with three switches: the **camera** (live picture), the **main microphone** (through PipeWire, the processed sgv2 microphone where there is one) and the **low-power microphone**, which desktops hide, so it is opened as a raw ALSA PCM found by its PCM id (`lpai`; the main one is `hpai`), never by card number. Turn them on in any combination and watch the kernel privacy indicator at the top of the screen. The window shows the colours that should light for what is running (red `#CF5665` main microphone, orange `#D98847` low-power microphone, green `#5FC481` camera, split when several run), what the kernel panel indicator reports (`capture_indicator` state, rectangle and style plus `capture_privacy` module settings where exposed) and what each kernel capture device reports (`capture_active`, `capture_privacy_indicator` ownership and ALSA PCM state).
 
 - Each microphone has a level meter and a playback switch (loopback to the default output, where speaker protection sits). Playback starts off and muted; use headphones on a laptop before turning it up.
 - A Mac without a camera or microphone (the Mac mini) shows the switch greyed out with the reason.
@@ -180,7 +207,7 @@ Everything is grouped into thirteen categories (`sections.py`). Each one lists i
 | health | the full `check`: every pass, warn, fail and skip with its reason |
 | thermal | the hottest die, every temperature (hwmon and thermal zones) hottest first, trip points, zone governors, cooling devices, fans |
 | CPU | per core: cluster, capacity, CPU part, frequency, live load and idle entries; per cluster: driver, governor, limits, ladder, transitions; idle states with their share of CPU time; top processes by CPU |
-| GPU | DRM devices and the kernel driver (aurora), agx_stats, utilisation and frequency where exposed (else why not), GPU temperatures, Vulkan driver (Borealis) and GL renderer, clients |
+| GPU | DRM devices and the kernel driver (`drm_aurora`, `aurora` or `asahi`), agx_stats, utilisation and frequency where exposed (else why not), GPU temperatures, Vulkan driver (Borealis) and GL renderer, clients |
 | memory | RAM, swap, zram (algorithm, compression), DRAM speed and DVFS levels from the device tree, memory controller |
 | display | per connector (eDP, DP, HDMI, USB): status, the DCP that drives it (dcp, dcpext0, dcpext1; bound or not), EDID monitor name, size, refresh range, HDR static metadata, colorimetry, current mode and refresh, every mode, KMS properties (vrr_capable, VRR_ENABLED, Colorspace, HDR_OUTPUT_METADATA, max bpc, link-status), the DCP's own view (vrr_range, DisplayAttributes, Transport), ProMotion, backlight, notch, the boot loader hand-off and GNOME's view (`gdctl show`) |
 | radio | Wi-Fi (driver, firmware, bus, SSID, band including 6 GHz, channel width, signal, bitrates, power save, regulatory domain, cached scan results), Bluetooth (driver, powered, HCI version, paired and connected devices), rfkill and any other radio |
@@ -198,7 +225,7 @@ The raw sources behind them:
 | sensors | every hwmon channel with label and unit (SMC temperatures, rails, power meters, battery, NVMe, amps), thermal zones and trip points, cooling devices, iio (lid angle, ambient light) |
 | clocks | cpufreq policies (current, min, max, the DVFS ladder, time in state), every `opp-table*` in the device tree with the nodes that use it (CPU clusters, GPU), devfreq, memory size and whatever the kernel says about memory speed |
 | fans | speed, target, limits; manual speed under a guard (below) |
-| GPU | DRM devices, kernel driver version, the driver's own attributes (`agx_stats`, `gpu_memory`, ...), its debugfs reports, GPU temperatures, per-process GPU memory from fdinfo. Utilisation is the busy time over the sample window on G13/G14 and the firmware's own device utilisation on G16S/G17P (idle when it has no recent sample). Frequency on G13/G14 is the requested clock from the `agx_stats` pstate and the GPU's device-tree operating points. G16S/G17P firmware does not report a clock, so it shows as not available. No Aurora GPU exposes the achieved clock |
+| GPU | DRM devices, kernel driver version, the driver's own attributes (`agx_stats`, `gpu_memory`, ...), its debugfs reports, GPU temperatures, per-process GPU memory from fdinfo. Utilisation comes from the change in `busy_ns` over the sample window or a valid firmware sample. The achieved clock is shown when the driver reports it. Requested clocks and logical performance states are labelled separately. |
 | ANE | `/sys/class/accel` devices bound to an ANE driver or with ANE DT compatibles: driver, H13..H18 generation, firmware and its source, clients, requested performance level, requested memory bandwidth, performance transition errno, DT status/compatible, runtime power state, cumulative statistics/error counters, wedged status and saved benchmark |
 | vs macOS | bundled JSON of macOS measurements on the J616s: CPU DVFS ladders, power rails, CPU die temperature and matching saved ANE results. Current readings have descriptive deltas; they do not establish equal workload conditions |
 | Vulkan | instance version, every device (name, driver name and ID, driver info, API version, conformance version), extension, feature and format counts, limits, memory heaps, queue families (`vulkaninfo`) |

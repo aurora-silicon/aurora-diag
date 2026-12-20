@@ -45,6 +45,7 @@ CONTAINER_MAGIC = b"PEEP"
 FUNK = 0x46554E4B
 MAX_ENTRIES = 16
 MAX_NAMESPACE = 16 << 20
+SAFE_TAG_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
 
 # struct embedded_panic_header (public XNU, osfmk/kern/debug.h)
 HDR_FMT = "<IIIQIIIIII"
@@ -155,7 +156,11 @@ def panic_time(text):
     sec = int(m.group(1), 16)
     if not sec:
         return None
-    return datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        dt = datetime.datetime.fromtimestamp(sec, datetime.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse(buf):
@@ -186,7 +191,7 @@ def parse(buf):
                 except Invalid as e:
                     ent["error"] = str(e)
                     out["errors"].append("entry %d: %s" % (i, e))
-    elif struct.unpack_from("<I", buf, 0)[0] == FUNK:
+    elif len(buf) >= 4 and struct.unpack_from("<I", buf, 0)[0] == FUNK:
         try:
             out["records"].append(parse_record(buf))
         except Invalid as e:
@@ -204,19 +209,23 @@ def candidates():
     found = []
     for blk in sorted(glob.glob(sysfs.root("/sys/block/nvme*n*"))):
         name = os.path.basename(blk)
-        nsid = sysfs.read("/sys/block/%s/nsid" % name)
-        size = sysfs.read("/sys/block/%s/size" % name)
-        if nsid is None or size is None or nsid.strip() == "1":
+        nsid_raw = sysfs.read("/sys/block/%s/nsid" % name)
+        size_raw = sysfs.read("/sys/block/%s/size" % name)
+        if nsid_raw is None or size_raw is None:
             continue
-        nbytes = int(size) * 512
-        if not 0 < nbytes <= MAX_NAMESPACE:
+        try:
+            nsid = int(nsid_raw.strip())
+            nbytes = int(size_raw.strip()) * 512
+        except ValueError:
+            continue
+        if nsid == 1 or not 0 < nbytes <= MAX_NAMESPACE:
             continue
         if any(p.startswith(name + "p") for p in sysfs.listdir("/sys/block/%s" % name)):
             continue
         drv = os.path.basename(os.path.realpath(sysfs.root("/sys/block/%s/device/device/driver" % name)))
         if sysfs.exists("/sys/block/%s/device/device/driver" % name) and "apple" not in drv:
             continue
-        found.append({"device": "/dev/" + name, "nsid": int(nsid), "bytes": nbytes})
+        found.append({"device": "/dev/" + name, "nsid": nsid, "bytes": nbytes})
     return found
 
 
@@ -258,18 +267,27 @@ def find(device=None):
     return [r for r in results if r.get("state") in ("empty", "error")] or results
 
 
+def _safe_tag(rec):
+    raw = rec.get("boot_session_uuid")
+    if isinstance(raw, str) and ".." not in raw and SAFE_TAG_RE.fullmatch(raw):
+        return raw
+    return "crc-%08x" % rec["crc"]
+
+
 def save(rec, directory, raw=None):
     """Write the panic text (and the other log) of one record; raw=bytes
     also writes the whole namespace image. Files are 0600: panic text names
     the machine (serial-like identifiers, kernel addresses)."""
     os.makedirs(directory, exist_ok=True)
-    tag = rec.get("boot_session_uuid") or "crc-%08x" % rec["crc"]
+    tag = _safe_tag(rec)
     written = []
 
     def put(name, data):
         path = os.path.join(directory, name)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)
             f.write(data)
         written.append(path)
 

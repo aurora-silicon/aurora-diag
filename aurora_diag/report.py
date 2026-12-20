@@ -9,12 +9,13 @@ platform drivers are bound, and the kernel's recent errors and warnings.
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
 import time
 
-from . import __version__, ane, audio, clocks, compliance, fans, gpu, haptics, sources, sysfs
+from . import __version__, ane, audio, clocks, compliance, fans, gpu, haptics, services, sources, sysfs
 from .probe import timed
 
 
@@ -57,13 +58,15 @@ def build(machine, summary_fn):
         g["name"] = name
         g["readings"] = {r["id"]: r["value"] for r in fast if r["cat"] == "gpu" and r["dev"] == name}
         gpus.append(g)
+    level, reason = services.gpu_ready()
     rep = {
         "tool": "aurora-diag", "version": __version__,
         "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": socket.gethostname(), "euid": os.geteuid(),
         "machine": machine.as_dict(),
         "kernel": kernel(),
-        "gpu": {"devices": gpus, "processes": gpu.per_process(), "temps": gpu.gpu_temps()},
+        "gpu": {"devices": gpus, "processes": gpu.per_process(), "temps": gpu.gpu_temps(),
+                "ready": {"level": level, "reason": reason}},
         "mesa": gpu.mesa(),
         "vulkan": gpu.vulkan(),
         "gl": gpu.gl(),
@@ -126,6 +129,9 @@ def text(rep):
             if c["level"] != "pass":
                 _w(L, c["level"], c["reason"])
     L.append("GPU (kernel)")
+    if rep["gpu"].get("ready"):
+        ready = rep["gpu"]["ready"]
+        _w(L, services.GPU_READY, "%s: %s" % (ready["level"], ready["reason"]))
     for g in rep["gpu"]["devices"]:
         kd = g.get("kernel_driver") or {}
         _w(L, g["device"], "%s %s %s, nodes %s" % (g["driver"], kd.get("version", ""), kd.get("desc", ""), " ".join(g["nodes"])))
@@ -137,6 +143,8 @@ def text(rep):
     L.append("Mesa")
     for icd in rep["mesa"]["vulkan_icds"]:
         _w(L, os.path.basename(icd["file"]), "%s (api %s)" % (icd["library"], icd["api"]))
+    for name, path in rep["mesa"].get("aurora_libraries", {}).items():
+        _w(L, name, path)
     for pkg in sorted(set(rep["mesa"]["packages"].values())):
         _w(L, "package", pkg)
     vk = rep["vulkan"]
@@ -232,14 +240,30 @@ def redact(rep, redactor=None):
     return out
 
 
+def _safe_name_part(value, default="unknown", drop_colons=False):
+    s = str(value or "")
+    if drop_colons:
+        s = s.replace(":", "")
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", s)
+    s = re.sub(r"\.{2,}", "-", s).strip(".-")
+    return s[:80] or default
+
+
 def write(rep, outdir):
     """Writes the JSON and text report (mode 0600). Files are named after
     the board, not the host, so the names carry nothing personal."""
     os.makedirs(outdir, exist_ok=True)
-    board = ((rep.get("machine") or {}).get("board") or "unknown").replace(",", "-").replace("/", "-")
-    stem = os.path.join(outdir, "aurora-diag-report-%s-%s" % (board, rep["generated"].replace(":", "")))
+    board = _safe_name_part((rep.get("machine") or {}).get("board"), default="unknown")
+    generated = _safe_name_part(rep.get("generated"), default="unknown", drop_colons=True)
+    stem = os.path.join(outdir, "aurora-diag-report-%s-%s" % (board, generated))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     for path, body in ((stem + ".json", json.dumps(rep, indent=1, default=str)), (stem + ".txt", text(rep))):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except Exception:
+            os.close(fd)
+            raise
         with os.fdopen(fd, "w") as f:
             f.write(body)
     return stem + ".json", stem + ".txt"

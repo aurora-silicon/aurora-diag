@@ -19,6 +19,7 @@ the three never disagree. Nothing here is per machine: a block the device
 tree does not have is simply absent.
 """
 
+import math
 import os
 import platform
 import re
@@ -81,7 +82,10 @@ def kernel_package(release):
         if shutil.which("rpm"):
             return _run(["rpm", "-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}\\n", path + "/vmlinuz"]) or _run(["rpm", "-qf", path])
         if shutil.which("pacman"):
-            return _run(["pacman", "-Qo", "-q", path])
+            out = _run(["pacman", "-Qo", "-q", path + "/vmlinuz"]) or _run(["pacman", "-Qo", "-q", path])
+            if out:
+                return ", ".join(dict.fromkeys(l.strip() for l in out.splitlines() if l.strip()))
+            return None
     real = os.path.realpath("/run/booted-system/kernel") if os.path.exists("/run/booted-system/kernel") else None
     return real
 
@@ -94,6 +98,19 @@ def fleet_tag(release, package=None):
         if m:
             return m.group(1)
     return None
+
+
+def _uptime_s():
+    parts = (sysfs.read("/proc/uptime") or "").split()
+    if not parts:
+        return 0
+    try:
+        val = float(parts[0])
+    except ValueError:
+        return 0
+    if not math.isfinite(val) or val < 0:
+        return 0
+    return int(val)
 
 
 def software(machine, gpu_mesa=None):
@@ -110,7 +127,7 @@ def software(machine, gpu_mesa=None):
         "os_release": osr,
         "kernel": {"release": u.release, "build": u.version, "package": pkg, "fleet": fleet_tag(u.release, pkg),
                    "tainted": sysfs.read_int("/proc/sys/kernel/tainted"),
-                   "uptime_s": int(float((sysfs.read("/proc/uptime") or "0").split()[0]))},
+                   "uptime_s": _uptime_s()},
         "boot_chain": fw,
         "chosen": chosen,
         "mesa": gpu_mesa,
@@ -245,6 +262,11 @@ def services_rows():
             rows.append({"unit": "speaker protection", "level": lvl, "detail": det})
     units, err = timed(services.system_units, 8)
     for u in units or []:
+        if u["unit"] == services.GPU_READY:
+            level, reason = services.gpu_ready()
+            if level != "skip":
+                rows.append({"unit": u["unit"], "level": "ok" if level == "pass" else level, "detail": reason})
+                continue
         name = u["unit"].rsplit(".", 1)[0]
         if name not in SERVICES and not (name.startswith("aurora-") and u["active"] == "failed"):
             continue
@@ -313,6 +335,8 @@ def text(doc):
     pk = mesa.get("packages") if isinstance(mesa, dict) else None
     if pk:
         _line(L, "mesa", ", ".join(sorted({str(v) for v in pk.values()}))[:120])
+    if isinstance(mesa, dict) and mesa.get("aurora_libraries"):
+        _line(L, "GPU libraries", ", ".join(mesa["aurora_libraries"]))
     _line(L, "aurora-diag", sw.get("aurora_diag"))
     L += ["", "Hardware  (reported: the kernel exposes it; working: bound, no kernel error, readings or devices present)"]
     L.append("  %-8s %-30s %-8s %-8s %-20s %s" % ("state", "block", "reported", "working", "firmware", "detail"))
