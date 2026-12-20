@@ -78,16 +78,17 @@ def run(machine, options):
     cells = {}
     details = {}
 
+    cards_error = None
     cards_res, cerr = timed(_alsa_cards, timeout)
     if cerr or cards_res is None:
-        checks.append(suite.row("audio.cards", "fail", "ALSA probe " + (cerr or "failed"), cell="speakers"))
+        cards_error = "ALSA probe " + (cerr or "failed")
         cards, pcms = [], []
     else:
         cards, pcms = cards_res
         details["cards"] = cards
         details["pcm_count"] = len(pcms)
         if not cards:
-            checks.append(suite.row("audio.cards", "fail", "no ALSA sound cards exposed", cell="speakers"))
+            cards_error = "no ALSA sound cards exposed"
         else:
             checks.append(suite.row(
                 "audio.cards", "pass",
@@ -95,6 +96,9 @@ def run(machine, options):
                     len(cards), ", ".join(c["id"] for c in cards), len(pcms)),
                 cell="speakers",
             ))
+
+    if cards_error:
+        checks.append(suite.row("audio.cards", "fail", cards_error, cell="speakers"))
 
     sg, sgerr = timed(services.speakerguardd, timeout)
     units, _ = timed(services.system_units, timeout)
@@ -166,6 +170,10 @@ def run(machine, options):
                 cell="speakers",
             ))
             cells["speakers"] = suite.cell("fail", "broken", "speakerguardd-v2 %s" % (v2 or "absent"), passive=True)
+
+    # A healthy guard cannot establish speaker readiness without an ALSA card.
+    if cards_error and cells["speakers"]["status"] != "fail":
+        cells["speakers"] = suite.cell("fail", "broken", cards_error, passive=True)
 
     # Headphone jack presence (read-only)
     jack = _has_jack_pcm(cards, pcms)

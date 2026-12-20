@@ -50,6 +50,28 @@ class SuiteAudioTest(unittest.TestCase):
         self.assertEqual(by["audio.mics"]["level"], "pass")
         self.assertEqual(by["audio.headphones"]["level"], "pass")
 
+    def test_missing_alsa_cards_fail_speaker_cell_even_when_guard_passes(self):
+        os.rename(os.path.join(self.root, "proc/asound"), os.path.join(self.root, "proc/asound.old"))
+        for state, units in (
+            ("active", []),
+            ("inactive", [{"unit": "speakerguardd-v2.service", "result": "exec-condition"}]),
+        ):
+            sg = {"v2": state, "speakersafetyd": "inactive"}
+            with self.subTest(state=state), \
+                 mock.patch.object(services, "speakerguardd", return_value=sg), \
+                 mock.patch.object(services, "system_units", return_value=units):
+                red = privacy.Redactor([], [], [], [], uuids=True)
+                doc = suite.run_suites(Machine(), names=["audio"], redactor=red)
+                audio = doc["suites"]["audio"]
+                by = {c["name"]: c for c in audio["checks"]}
+                self.assertEqual(by["audio.cards"]["level"], "fail")
+                self.assertEqual(by["audio.speakerguardd_v2"]["level"], "pass")
+                self.assertEqual(doc["exit"], 2)
+                for cell in (audio["cells"]["speakers"], doc["cells"]["speakers"]):
+                    self.assertEqual(cell["status"], "fail")
+                    self.assertEqual(cell["hv_state"], "broken")
+                    self.assertEqual(cell["summary"], by["audio.cards"]["reason"])
+
     def test_audio_detects_headphone_jack_via_input_event(self):
         _write(self.root, "/proc/asound/pcm",
                "00-00: hpai : HQAI : capture 1\n"
