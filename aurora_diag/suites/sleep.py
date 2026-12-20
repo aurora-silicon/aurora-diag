@@ -62,6 +62,9 @@ def _suspend_stats():
 
 
 def _run_actual_sleep(pmu_rtc, mode, seconds):
+    seconds = int(seconds)
+    if seconds < 1:
+        return "fail", "invalid --sleep-seconds %d (must be >= 1)" % seconds
     if os.geteuid() != 0:
         return "fail", "actual --sleep requires root"
     if not pmu_rtc or not pmu_rtc.get("dev_exists"):
@@ -75,8 +78,8 @@ def _run_actual_sleep(pmu_rtc, mode, seconds):
         if orig_active != mode:
             sysfs.write(mem_sleep_path, mode)
         rc, _, err_out, cmd_err = suite.run_cmd(
-            ["rtcwake", "-d", pmu_rtc["rtc"], "-m", "mem", "-s", str(int(seconds))],
-            timeout=int(seconds) + 45,
+            ["rtcwake", "-d", pmu_rtc["rtc"], "-m", "mem", "-s", str(seconds)],
+            timeout=seconds + 45,
         )
     except OSError as e:
         return "fail", "failed to configure mem_sleep: %s" % e

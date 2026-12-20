@@ -136,12 +136,21 @@ def _select_suites(names):
     return selected
 
 
+def _suite_timeout(mod, opts):
+    """Per-suite wall-clock deadline passed to `timed()`."""
+    base = max(float(opts.get("timeout", 15.0)) * 2.0, 30.0)
+    if getattr(mod, "NAME", None) == "sleep" and opts.get("sleep"):
+        sleep_s = max(int(opts.get("sleep_seconds", 15)), 0)
+        # Cover the RTC wake interval, rtcwake's own +45s margin, and probe overhead.
+        return max(base, float(sleep_s + 60))
+    return base
+
+
 def run_suites(machine, names=None, options=None, redactor=None):
     """Run one or more integration verification suites and return one redacted document."""
     t0 = time.monotonic()
     opts = default_options(**(options or {}))
     selected = _select_suites(list(names) if names else None)
-    suite_timeout = max(float(opts.get("timeout", 15.0)) * 2.0, 30.0)
 
     suite_docs = {}
     all_checks = []
@@ -149,7 +158,7 @@ def run_suites(machine, names=None, options=None, redactor=None):
 
     for mod in selected:
         st0 = time.monotonic()
-        res, err = timed(mod.run, suite_timeout, machine, opts)
+        res, err = timed(mod.run, _suite_timeout(mod, opts), machine, opts)
         elapsed = round(time.monotonic() - st0, 3)
         if err or not isinstance(res, dict):
             checks = [row("%s.probe" % mod.NAME, "fail", "suite %s %s" % (mod.NAME, err or "failed"))]
