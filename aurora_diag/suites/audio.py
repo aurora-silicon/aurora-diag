@@ -131,7 +131,7 @@ def run(machine, options):
                     cell="speakers",
                 ))
                 cells["speakers"] = suite.cell(
-                    "pass", "partial" if not audible else "working",
+                    "pass", "partial",
                     "speakerguardd-v2 active (graph=%s; read-only, no playback)" % graph_desc,
                     passive=True,
                 )
@@ -208,10 +208,10 @@ def run(machine, options):
             "--audible refused without --owner-allow-audible (no sound played)",
             cell="speakers",
         ))
-    elif sg.get("v2") != "active" or sg.get("v2_graph") not in (None, "pass"):
+    elif sg.get("speakersafetyd") == "active" or sg.get("v2") != "active" or sg.get("v2_graph") != "pass":
         checks.append(suite.row(
             "audio.playback", "fail",
-            "audible playback refused: speakerguardd-v2 is not active with passing graph",
+            "audible playback refused: requires active speakerguardd-v2 with a passing graph and no active speakersafetyd",
             cell="speakers",
         ))
     else:

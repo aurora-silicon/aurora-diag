@@ -75,6 +75,26 @@ class SuiteAudioTest(unittest.TestCase):
         by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
         self.assertEqual(by["audio.playback"]["level"], "warn")
         self.assertIn("refused", by["audio.playback"]["reason"])
+        self.assertEqual(doc["cells"]["speakers"]["hv_state"], "partial")
+
+    def test_audible_opt_in_is_not_playback_evidence(self):
+        opts = {"audible": True, "owner_allow_audible": True}
+        for graph, legacy, level, state in (
+            ("pass", "inactive", "skip", "partial"),
+            (None, "inactive", "fail", "partial"),
+            ("fail", "inactive", "fail", "partial"),
+            ("pass", "active", "fail", "broken"),
+        ):
+            sg = {"v2": "active", "v2_graph": graph, "speakersafetyd": legacy}
+            with self.subTest(graph=graph, legacy=legacy), \
+                 mock.patch.object(services, "speakerguardd", return_value=sg), \
+                 mock.patch.object(services, "system_units", return_value=[]):
+                red = privacy.Redactor([], [], [], [], uuids=True)
+                doc = suite.run_suites(Machine(), names=["audio"], options=opts, redactor=red)
+                by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
+                self.assertEqual(by["audio.playback"]["level"], level)
+                self.assertEqual(doc["cells"]["speakers"]["hv_state"], state)
+                self.assertTrue(doc["cells"]["speakers"]["passive"])
 
     def test_audio_fails_if_legacy_speakersafetyd_active(self):
         m = Machine()
