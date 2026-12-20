@@ -15,7 +15,7 @@ import socket
 import subprocess
 import time
 
-from . import __version__, ane, audio, clocks, compliance, fans, gpu, haptics, sources, sysfs
+from . import __version__, ane, audio, clocks, compliance, fans, gpu, haptics, services, sources, sysfs
 from .probe import timed
 
 
@@ -58,13 +58,15 @@ def build(machine, summary_fn):
         g["name"] = name
         g["readings"] = {r["id"]: r["value"] for r in fast if r["cat"] == "gpu" and r["dev"] == name}
         gpus.append(g)
+    level, reason = services.gpu_ready()
     rep = {
         "tool": "aurora-diag", "version": __version__,
         "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": socket.gethostname(), "euid": os.geteuid(),
         "machine": machine.as_dict(),
         "kernel": kernel(),
-        "gpu": {"devices": gpus, "processes": gpu.per_process(), "temps": gpu.gpu_temps()},
+        "gpu": {"devices": gpus, "processes": gpu.per_process(), "temps": gpu.gpu_temps(),
+                "ready": {"level": level, "reason": reason}},
         "mesa": gpu.mesa(),
         "vulkan": gpu.vulkan(),
         "gl": gpu.gl(),
@@ -127,6 +129,9 @@ def text(rep):
             if c["level"] != "pass":
                 _w(L, c["level"], c["reason"])
     L.append("GPU (kernel)")
+    if rep["gpu"].get("ready"):
+        ready = rep["gpu"]["ready"]
+        _w(L, services.GPU_READY, "%s: %s" % (ready["level"], ready["reason"]))
     for g in rep["gpu"]["devices"]:
         kd = g.get("kernel_driver") or {}
         _w(L, g["device"], "%s %s %s, nodes %s" % (g["driver"], kd.get("version", ""), kd.get("desc", ""), " ".join(g["nodes"])))
@@ -138,6 +143,8 @@ def text(rep):
     L.append("Mesa")
     for icd in rep["mesa"]["vulkan_icds"]:
         _w(L, os.path.basename(icd["file"]), "%s (api %s)" % (icd["library"], icd["api"]))
+    for name, path in rep["mesa"].get("aurora_libraries", {}).items():
+        _w(L, name, path)
     for pkg in sorted(set(rep["mesa"]["packages"].values())):
         _w(L, "package", pkg)
     vk = rep["vulkan"]

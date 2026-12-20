@@ -31,7 +31,7 @@ class Load(Probe):
     def gl_info(self, api):
         u, i, ptr = ct.c_uint, ct.c_int, ct.c_void_p
         renderer = self.proc("glGetString", ct.c_char_p, [u])(0x1F01) or b""
-        if b"apple" not in renderer.lower() and b"asahi" not in renderer.lower():
+        if not any(name in renderer.lower() for name in (b"apple", b"asahi", b"aurora-agx")):
             raise RuntimeError("expected an Apple GPU renderer")
         shader = self.proc("glCreateShader", u, [u])(0x91B9)  # GL_COMPUTE_SHADER
         self.proc("glShaderSource", None, [u, i, ptr, ptr])(shader, 1, ct.byref(ct.c_char_p(SHADER)), None)

@@ -56,6 +56,20 @@ Nothing is uploaded automatically. To optionally share a redacted device qualifi
 
 Before uploading, personal identifiers (hostnames, usernames, home paths, serials, Wi-Fi names, MAC/IP addresses and UUIDs) are redacted via `privacy.for_report()`, and `--upload` prompts `[y/N]` unless `--yes` is passed.
 
+## GPU startup and telemetry
+
+For a black screen or a slow login, run `aurora-diag suite boot gpu --no-api`.
+The `boot.gpu_ready` line shows how long `aurora-gpu-ready.service` ran, its
+result and its ordering relative to the display manager. A render-node
+timeout is a warning even when the service exits successfully. Reading
+that message may require access to the system journal.
+
+The GPU suite checks the render node under `/dev/dri` and reads
+`gpu_memory` and `agx_stats` from its device in sysfs. A stale sample can
+mean the GPU is idle. Committed memory and resident memory are labelled
+separately. The library rows show which Vulkan and VA-API files were found.
+Omit `--no-api` to also run the Vulkan, GL and smoke probes.
+
 ## Bug reports
 
 `aurora-diag report` collects the machine, kernel, firmware, GPU, Mesa, Vulkan, GL, sensors, fans, bound drivers and the last kernel errors into one JSON and one text file. Before anything is printed or written it takes out the host name, login and real names, home paths, MAC and IP addresses, the serial number, Wi-Fi network names and UUIDs. Files are named after the board (`aurora-diag-report-apple-j413-<time>`) and are readable only by their owner. Read the text file before you attach it; `--no-redact` keeps everything for local use.
@@ -159,7 +173,7 @@ Everything is grouped into thirteen categories (`sections.py`). Each one lists i
 | health | the full `check`: every pass, warn, fail and skip with its reason |
 | thermal | the hottest die, every temperature (hwmon and thermal zones) hottest first, trip points, zone governors, cooling devices, fans |
 | CPU | per core: cluster, capacity, CPU part, frequency, live load and idle entries; per cluster: driver, governor, limits, ladder, transitions; idle states with their share of CPU time; top processes by CPU |
-| GPU | DRM devices and the kernel driver (aurora), agx_stats, utilisation and frequency where exposed (else why not), GPU temperatures, Vulkan driver (Borealis) and GL renderer, clients |
+| GPU | DRM devices and the kernel driver (`drm_aurora`, `aurora` or `asahi`), agx_stats, utilisation and frequency where exposed (else why not), GPU temperatures, Vulkan driver (Borealis) and GL renderer, clients |
 | memory | RAM, swap, zram (algorithm, compression), DRAM speed and DVFS levels from the device tree, memory controller |
 | display | per connector (eDP, DP, HDMI, USB): status, the DCP that drives it (dcp, dcpext0, dcpext1; bound or not), EDID monitor name, size, refresh range, HDR static metadata, colorimetry, current mode and refresh, every mode, KMS properties (vrr_capable, VRR_ENABLED, Colorspace, HDR_OUTPUT_METADATA, max bpc, link-status), the DCP's own view (vrr_range, DisplayAttributes, Transport), ProMotion, backlight, notch, the boot loader hand-off and GNOME's view (`gdctl show`) |
 | radio | Wi-Fi (driver, firmware, bus, SSID, band including 6 GHz, channel width, signal, bitrates, power save, regulatory domain, cached scan results), Bluetooth (driver, powered, HCI version, paired and connected devices), rfkill and any other radio |
@@ -177,7 +191,7 @@ The raw sources behind them:
 | sensors | every hwmon channel with label and unit (SMC temperatures, rails, power meters, battery, NVMe, amps), thermal zones and trip points, cooling devices, iio (lid angle, ambient light) |
 | clocks | cpufreq policies (current, min, max, the DVFS ladder, time in state), every `opp-table*` in the device tree with the nodes that use it (CPU clusters, GPU), devfreq, memory size and whatever the kernel says about memory speed |
 | fans | speed, target, limits; manual speed under a guard (below) |
-| GPU | DRM devices, kernel driver version, the driver's own attributes (`agx_stats`, `gpu_memory`, ...), its debugfs reports, GPU temperatures, per-process GPU memory from fdinfo. Utilisation is the busy time over the sample window on G13/G14 and the firmware's own device utilisation on G16S/G17P (idle when it has no recent sample). Frequency on G13/G14 is the requested clock from the `agx_stats` pstate and the GPU's device-tree operating points. G16S/G17P firmware does not report a clock, so it shows as not available. No Aurora GPU exposes the achieved clock |
+| GPU | DRM devices, kernel driver version, the driver's own attributes (`agx_stats`, `gpu_memory`, ...), its debugfs reports, GPU temperatures, per-process GPU memory from fdinfo. Utilisation comes from the change in `busy_ns` over the sample window or a valid firmware sample. The achieved clock is shown when the driver reports it. Requested clocks and logical performance states are labelled separately. |
 | ANE | `/sys/class/accel` devices bound to an ANE driver or with ANE DT compatibles: driver, H13..H18 generation, firmware and its source, clients, requested performance level, requested memory bandwidth, performance transition errno, DT status/compatible, runtime power state, cumulative statistics/error counters, wedged status and saved benchmark |
 | vs macOS | bundled JSON of macOS measurements on the J616s: CPU DVFS ladders, power rails, CPU die temperature and matching saved ANE results. Current readings have descriptive deltas; they do not establish equal workload conditions |
 | Vulkan | instance version, every device (name, driver name and ID, driver info, API version, conformance version), extension, feature and format counts, limits, memory heaps, queue families (`vulkaninfo`) |

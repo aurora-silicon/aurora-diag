@@ -89,6 +89,10 @@ def run(machine, only=None, expect=None, api=True, timeout=8.0, secs=None):
                 lvl, why = "pass", why + ", skipped by its own condition"
             else:
                 lvl = "warn"
+        if u["unit"] == services.GPU_READY:
+            ready, detail = services.gpu_ready(min(timeout, 3))
+            if ready != "skip":
+                lvl, why = ready, detail
         if services.idle_activatable(u):
             lvl, why = "pass", "on-demand unit, idle and activatable"
         if base:
@@ -162,6 +166,8 @@ def run(machine, only=None, expect=None, api=True, timeout=8.0, secs=None):
     for name, d in gpus or []:
         out.append(_r("gpu", name, "pass" if d.get("driver") else "fail",
                       "%s, %s" % (d.get("driver"), " ".join(d["nodes"]))))
+        for attr, level, reason in gpu.agx_checks(d):
+            out.append(_r("gpu", name + "." + attr, level, reason))
     if api:
         vk, err = timed(_vk_summary, 30)
         if err or vk is None:

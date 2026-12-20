@@ -3,13 +3,13 @@
 
 import re
 
-from .. import suite, sysfs
+from .. import services, suite, sysfs
 from ..probe import timed
 
 NAME = "boot"
 ORDER = 10
 TITLE = "Boot health"
-DESCRIPTION = "Failed systemd units, kernel taint flags, oops/panic log scan, and SELinux state"
+DESCRIPTION = "Failed systemd units, GPU readiness, kernel taint, oops/panic scan, and SELinux state"
 CELLS = ("boot",)
 
 # Standard Linux kernel taint bitmask (Documentation/admin-guide/tainted-kernels.rst).
@@ -151,6 +151,9 @@ def run(machine, options):
             checks.append(suite.row("boot.failed_units", "pass", "0 failed systemd units", cell="boot"))
             details["failed_units"] = []
 
+    ready, reason = services.gpu_ready(min(timeout, 3))
+    checks.append(suite.row("boot.gpu_ready", ready, "%s: %s" % (services.GPU_READY, reason), cell="boot"))
+
     # 2. Kernel taint flags
     taint = sysfs.read_int("/proc/sys/kernel/tainted")
     if taint is None:
@@ -232,6 +235,8 @@ def run(machine, options):
     summary_parts = []
     if isinstance(details.get("failed_units"), list):
         summary_parts.append("%d failed units" % len(details["failed_units"]))
+    if ready in ("warn", "fail"):
+        summary_parts.append("GPU readiness " + ready)
     if isinstance(details.get("tainted"), dict):
         summary_parts.append("taint=%d" % details["tainted"]["mask"])
     if isinstance(details.get("kernel_log"), dict) and details["kernel_log"].get("readable"):

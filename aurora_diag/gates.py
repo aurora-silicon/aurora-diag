@@ -29,7 +29,7 @@ SCHEMA_VERSION = 1
 
 LEVEL_EXIT = {"pass": 0, "warn": 1, "skip": 1, "fail": 2}
 
-GPU_FAULT_RE = re.compile(r"\b(agx|asahi|aurora|gpu|dart|iommu|fault|wedged|hung|timeout|mmu)\b", re.I)
+GPU_FAULT_RE = re.compile(r"\b(agx|asahi|aurora|drm_aurora|gpu|dart|iommu|fault|wedged|hung|timeout|mmu)\b", re.I)
 VIDEO_FAULT_RE = re.compile(r"\b(v4l2|avd|ave|videobuf|media|dart|iommu|fault|timeout)\b", re.I)
 DISPLAY_FAULT_RE = re.compile(r"\b(dcp|dcpext|appledrm|drm|edid|link.?train|underrun|timeout|fault)\b", re.I)
 
@@ -168,7 +168,7 @@ def _gpu_sample(dev):
     engines_ns = {}
     matched = 0
     for c in clients:
-        if drv and c.get("drm-driver") and c.get("drm-driver") != drv:
+        if drv and c.get("drm-driver") and not gpu.matches_client(dev, c["drm-driver"]):
             continue
         matched += 1
         for k, v in c.items():
@@ -227,7 +227,7 @@ def gate_gpu_scale(machine, timeout=15.0, idle_wait=0.3, redactor=None):
     checks.append(_row("gpu.discovery", "pass", "%d render device(s): %s" % (
         len(gs), ", ".join(d.get("driver") or d["device"] for d in gs))))
 
-    dev = next((d for d in gs if (d.get("driver") or "").startswith(("aurora", "asahi"))), gs[0])
+    dev = next((d for d in gs if gpu.is_agx(d)), gs[0])
     opp, oerr = timed(gpu.opp_table_hz, min(timeout, 5.0), dev["path"])
     opp_mhz = []
     if oerr:
@@ -534,7 +534,7 @@ def gate_video(machine, timeout=30.0, redactor=None):
             c["name"].startswith("video.decode") and c["level"] == "skip" for c in checks):
         devs, _ = timed(gpu.gpus, 5)
         node = next((d.get("render_node") for d in devs or []
-                     if (d.get("driver") or "").startswith(("asahi", "aurora"))), None)
+                     if gpu.is_agx(d)), None)
         if node:
             checks = [c for c in checks if c["name"] != "video.decode"]
             for codec, *_ in STATELESS_DECODERS:
