@@ -242,6 +242,36 @@ class SuiteSecurityTest(unittest.TestCase):
             doc = suite.run_suites(m, names=["security"], redactor=red)
         self.assertEqual(doc["cells"]["stub-272"]["status"], "warn")
 
+    def test_unconfirmed_firmware_is_not_a_confirmed_old_release(self):
+        chosen = "/sys/firmware/devicetree/base/chosen/"
+        for os_fw, sys_fw, status, state, message in (
+            ("27.2", "unknown", "warn", "partial", "unconfirmed system firmware"),
+            ("27.2", None, "warn", "partial", "unconfirmed system firmware"),
+            ("27.2", "27.3x", "warn", "partial", "unconfirmed system firmware"),
+            ("unknown", "27.3", "warn", "partial", "unconfirmed OS firmware"),
+            ("unknown", "unknown", "warn", "untested", "unconfirmed OS and system firmware"),
+            ("26.6.2", "unknown", "warn", "partial", "pre-27.2"),
+            ("27.2", "27.3", "pass", "working", "27.2+ stub"),
+            (None, None, "skip", "untested", "no os-fw"),
+        ):
+            with self.subTest(os_fw=os_fw, sys_fw=sys_fw):
+                for name, value in (("os", os_fw), ("system", sys_fw)):
+                    rel = chosen + "aurora," + name + "-fw-version"
+                    if value is None:
+                        path = os.path.join(self.root, rel.lstrip("/"))
+                        if os.path.exists(path):
+                            os.remove(path)
+                    else:
+                        _write(self.root, rel, value.encode() + b"\x00")
+                red = privacy.Redactor([], [], [], [], uuids=True)
+                with mock.patch.object(suite, "run_cmd", return_value=(None, "", "", "unavailable")):
+                    doc = suite.run_suites(Machine(), names=["security"], redactor=red)
+                cell = doc["cells"]["stub-272"]
+                self.assertEqual((cell["status"], cell["hv_state"]), (status, state))
+                security = doc["suites"]["security"]
+                row = next(c for c in security["checks"] if c["name"] == "security.stub_fw")
+                self.assertIn(message, row["reason"])
+
     def test_fwupd_error_json_skips_instead_of_false_pass(self):
         err_json = json.dumps({"Error": {"Domain": "FwupdError", "Code": 10, "Message": "Host Security ID (HSI) is not supported"}})
         m = Machine()

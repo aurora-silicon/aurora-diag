@@ -29,7 +29,8 @@ def _chosen_str(*keys):
 def _fw_tuple(ver):
     if not ver:
         return None
-    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", ver.strip())
+    # A malformed value beginning with a release number is not a confirmed release.
+    m = re.fullmatch(r"([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?", ver.strip())
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
@@ -276,9 +277,14 @@ def run(machine, options):
         if os_t and sys_t and os_t >= (27, 2, 0) and sys_t >= (27, 2, 0):
             checks.append(suite.row("security.stub_fw", "pass", "27.2+ stub & system firmware (%s)" % meta, cell="stub-272"))
             cells["stub-272"] = suite.cell("pass", "working", meta, passive=True)
-        elif os_t or sys_t:
+        elif any(v is not None and v < (27, 2, 0) for v in (os_t, sys_t)):
             checks.append(suite.row("security.stub_fw", "warn", "pre-27.2 firmware (%s)" % meta, cell="stub-272"))
             cells["stub-272"] = suite.cell("warn", "partial", meta, passive=True)
+        elif os_fw or sys_fw:
+            unknown = [name for name, v in (("OS", os_t), ("system", sys_t)) if v is None]
+            reason = "unconfirmed %s firmware version (%s)" % (" and ".join(unknown), meta)
+            checks.append(suite.row("security.stub_fw", "warn", reason, cell="stub-272"))
+            cells["stub-272"] = suite.cell("warn", "partial" if os_t or sys_t else "untested", reason, passive=True)
         else:
             checks.append(suite.row("security.stub_fw", "skip", "no os-fw/system-fw version properties in DT /chosen", cell="stub-272"))
             cells["stub-272"] = suite.cell("skip", "untested", "no stub firmware version in DT /chosen", passive=True)
