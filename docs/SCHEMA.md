@@ -415,3 +415,29 @@ redacted via `privacy.for_report()`, and reports `cells` keyed by
 `aurora-silicon/hardware-validation` feature IDs (`hv_state`: `working`, `partial`,
 `broken`, `untested`, `na`). Passing `-o DIR` writes `<board>-suite.json` and
 `<board>-suite.txt` (mode `0600`).
+
+In `suites.security.details.device_security`, `attributes` contains one row per
+current fwupd check with its `id`, `result`, `success` and `missing_data`.
+Events and device identifiers are omitted. `passed_count` counts the explicit
+fwupd success flag, since the same result can mean different things on
+different checks. Rows with missing data are counted separately, even if the
+flags conflict. The three counts `passed_count`, `failed_count` and
+`missing_count` add up to `attr_count`. An unavailable aggregate `hsi` is
+null or an explicit invalid rating from the daemon. Individual checks
+remain available on systems without a rating.
+
+When Mtd.Locked lacks data and the Apple QSPI driver exposes its read-only
+parameter, `device_security.qspi_read_only` records the software guard as a
+Boolean. The hardware lock remains unknown and fwupd counts stay unchanged.
+
+`suites.security.details.secure_boot.chain` is null when the Aurora kernel
+record is unavailable. Otherwise it includes the reported state, advisory
+flag, both stage flavours, UEFI mode, per-stage policies and the Booleans
+`measurements_verified` and `reports_enforcement`. No digests are exported.
+A passive pass requires matching SecureBoot, SetupMode, active lockdown
+and consistent verified handoff records. The hardware validation state
+remains partial pending separate UKI identity and boot refusal tests.
+
+`suites.security.details.boot_attestation.sep_attest_present` records only
+the existence of /dev/sep-attest. The suite collects no quote and counts
+no SEP interface as a TPM.
