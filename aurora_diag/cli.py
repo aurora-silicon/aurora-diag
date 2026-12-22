@@ -762,12 +762,16 @@ def cmd_screenshot(args, m):
         from . import dashboard, tui_textual
     except ImportError as e:
         raise control.Refused("screenshots need Textual (python3-textual): %s" % e)
+    from . import report as rp
     cap = dashboard.load(args.snapshot)
+    prefix = args.prefix or args.host
     if not args.no_redact:
         cap = dashboard.redact(cap, args.host)
+        # Named after the board, like a report: the file names carry no host name either.
+        prefix = prefix or rp._safe_name_part((cap.get("machine") or {}).get("board"), default="capture")
     elif args.host:
         cap["host"] = args.host
-    files = tui_textual.screenshots(cap, args.output, args.prefix or cap.get("host", "capture"),
+    files = tui_textual.screenshots(cap, args.output, prefix or cap.get("host", "capture"),
                                     args.tab.split(",") if args.tab else None,
                                     "textual-light" if args.light else "textual-dark", args.png)
     log.event("screenshot", files=files)
@@ -1035,8 +1039,8 @@ def parser():
     x = sub.add_parser("screenshot", help="render dashboard tabs of a capture to SVG (and PNG with --png)")
     x.add_argument("snapshot", help="a capture from `tui --dump FILE`")
     x.add_argument("-o", "--output", default=".", help="directory (default .)")
-    x.add_argument("--prefix", help="file name prefix (default: the capture's host)")
-    x.add_argument("--host", help="show this name instead of the capture's hostname")
+    x.add_argument("--prefix", help="file name prefix (default: --host, else the board; with --no-redact the capture's host)")
+    x.add_argument("--host", help="show this name instead of the capture's hostname (default: <host>)")
     x.add_argument("--tab", help="comma list of tabs (overview,sensors,clocks,fans,gpu,ane,compare,subsys,services,coverage,log) "
                    "and drill-downs (show-cpu, show-health, show-audio, ...)")
     x.add_argument("--light", action="store_true", help="light theme")

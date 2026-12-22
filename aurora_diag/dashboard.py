@@ -10,9 +10,10 @@ often.
 
 import json
 import os
+import re
 import time
 
-from . import ane, audio, check, clocks, comparison, fans, gpu, haptics, log, sections, services, sources, subsystems
+from . import ane, audio, check, clocks, comparison, fans, gpu, haptics, log, privacy, sections, services, sources, subsystems
 from .probe import timed
 
 SCHEMA = "aurora-diag/dashboard"
@@ -118,12 +119,28 @@ def dump(m, path):
     return path
 
 
-MAC = __import__("re").compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
+MAC = re.compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
+# Never personal, even on a Mac called "gpu" or "mini": what the dashboard
+# picks its rows by, and the model and board in the device tree.
+KEEP = ("attr", "cat", "kind", "level", "machine")
+
+
+def _record(line):
+    """The object in a log line, or the line as it is if it holds none."""
+    try:
+        r = json.loads(line)
+    except (TypeError, ValueError):
+        return line
+    return r if isinstance(r, dict) else line
 
 
 def redact(d, host=None):
     """A copy of a capture safe to publish: Wi-Fi network names, MAC and
-    Bluetooth addresses and the host name replaced. Screenshots use it."""
+    Bluetooth addresses and the host name replaced, the host name by `host`
+    or else by "<host>", as in a report. Screenshots use it."""
+    # In the JSON text of a log line an escape can hide a name: the n of \n
+    # joins the word after it, and \" stands for a quote in a network name.
+    d = dict(d, log=[_record(line) for line in d.get("log") or []])
     ssids = set()
 
     def find(o):
@@ -138,26 +155,39 @@ def redact(d, host=None):
             for v in o:
                 find(v)
     find(d)
-    names = sorted(ssids, key=len, reverse=True)
-    old_host = d.get("host")
+    # The Radio tile holds a long name cut to TILE_SSID characters.
+    names = ssids | {s[:sections.TILE_SSID] for s in ssids}
+    host = host or "<host>"
+    # The host name now and when each log line was written, full and short.
+    # Also in lower case: Fedora's installer names an LVM volume group that way.
+    hosts = {r["host"] for r in [d] + d["log"] if isinstance(r, dict) and isinstance(r.get("host"), str)}
+    hosts |= {h.split(".")[0] for h in hosts}
+    hosts |= {h.lower() for h in hosts}
+    # As in a report, a distribution's default name stays: "aurora" is also in
+    # the kernel release.
+    hosts = [w for w, _ in privacy.Redactor(hosts=hosts).words]
+    # All in one pass, the longest first, so that none is broken up by another
+    # one inside it: the host "alice-home" on the network "home", or a host
+    # "aa" in a MAC address (17 characters).
+    parts = [(17, MAC.pattern)] + [(len(n), re.escape(n)) for n in names if n]
+    # Whole words only: "arch" is also in aarch64. LVM doubles each hyphen.
+    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w).replace(r"\-", "--?")) for w in hosts]
+    rx = re.compile("|".join(p for _, p in sorted(parts, reverse=True)))
+
+    def shown(m):
+        return "<wifi>" if m[0] in names else "xx:xx:xx:xx:xx:xx" if MAC.fullmatch(m[0]) else host
 
     def clean(o):
         if isinstance(o, str):
-            for n in names:
-                o = o.replace(n, "<wifi>")
-            o = MAC.sub("xx:xx:xx:xx:xx:xx", o)
-            if host and old_host and old_host != host:
-                o = o.replace(old_host, host)
-            return o
+            return rx.sub(shown, o)
         if isinstance(o, dict):
-            return {k: clean(v) for k, v in o.items()}
+            return {k: v if k in KEEP else clean(v) for k, v in o.items()}
         if isinstance(o, list):
             return [clean(v) for v in o]
         return o
-    out = clean(d)
-    if host:
-        out["host"] = host
-    return out
+    d = dict(clean(d), host=host)
+    d["log"] = [json.dumps(r, separators=(",", ":")) if isinstance(r, dict) else r for r in d["log"]]
+    return d
 
 
 def load(path):
