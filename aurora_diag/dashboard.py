@@ -10,9 +10,10 @@ often.
 
 import json
 import os
+import re
 import time
 
-from . import ane, audio, check, clocks, comparison, fans, gpu, haptics, log, sections, services, sources, subsystems
+from . import ane, audio, check, clocks, comparison, fans, gpu, haptics, log, privacy, sections, services, sources, subsystems
 from .probe import timed
 
 SCHEMA = "aurora-diag/dashboard"
@@ -118,12 +119,16 @@ def dump(m, path):
     return path
 
 
-MAC = __import__("re").compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
+MAC = re.compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
+# Never personal, even on a Mac called "gpu" or "mini": what the dashboard
+# picks its rows by, and the model and board in the device tree.
+KEEP = ("attr", "cat", "kind", "level", "machine")
 
 
 def redact(d, host=None):
     """A copy of a capture safe to publish: Wi-Fi network names, MAC and
-    Bluetooth addresses and the host name replaced. Screenshots use it."""
+    Bluetooth addresses and the host name replaced, the host name by `host`
+    or else by "<host>", as in a report. Screenshots use it."""
     ssids = set()
 
     def find(o):
@@ -138,26 +143,30 @@ def redact(d, host=None):
             for v in o:
                 find(v)
     find(d)
-    names = sorted(ssids, key=len, reverse=True)
-    old_host = d.get("host")
+    # The Radio tile holds a long name cut to TILE_SSID characters.
+    names = sorted(ssids | {s[:sections.TILE_SSID] for s in ssids}, key=len, reverse=True)
+    host = host or "<host>"
+    old_host = d.get("host") or ""
+    # The names a report takes out: full and short, but not a distribution's
+    # default ("aurora" is also in the kernel release). Whole words only:
+    # "arch" is also in aarch64.
+    hosts = [re.escape(w) for w, _ in privacy.Redactor(hosts=[old_host, old_host.split(".")[0]]).words]
+    host_rx = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(hosts)) if hosts else None
 
     def clean(o):
         if isinstance(o, str):
             for n in names:
                 o = o.replace(n, "<wifi>")
             o = MAC.sub("xx:xx:xx:xx:xx:xx", o)
-            if host and old_host and old_host != host:
-                o = o.replace(old_host, host)
+            if host_rx:
+                o = host_rx.sub(lambda m: host, o)
             return o
         if isinstance(o, dict):
-            return {k: clean(v) for k, v in o.items()}
+            return {k: v if k in KEEP else clean(v) for k, v in o.items()}
         if isinstance(o, list):
             return [clean(v) for v in o]
         return o
-    out = clean(d)
-    if host:
-        out["host"] = host
-    return out
+    return dict(clean(d), host=host)
 
 
 def load(path):

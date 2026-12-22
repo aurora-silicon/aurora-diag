@@ -1239,6 +1239,10 @@ def display():
 
 # -- radio ---------------------------------------------------------------------------
 
+# The overview tile shows this much of a network name; dashboard.redact() looks for it.
+TILE_SSID = 16
+
+
 def _ethtool_drvinfo(ifname):
     """ETHTOOL_GDRVINFO through SIOCETHTOOL: driver, version, firmware."""
     import array
@@ -1343,7 +1347,7 @@ def radio():
                                                                      (", %s %s" % (_band(freq), lk.get("signal", ""))) if ssid else "")))
         facts["wifi"][n] = {"driver": drv, "firmware": fwv, "phy": bool(phy)}
         if ssid:
-            head.append("%s %s" % (ssid[:16], lk.get("signal", "")))
+            head.append("%s %s" % (ssid[:TILE_SSID], lk.get("signal", "")))
     if not wl:
         items.append(item("Wi-Fi", "absent", "no wireless network interface (no cfg80211 device registered)"))
     hcis = sysfs.listdir("/sys/class/bluetooth")

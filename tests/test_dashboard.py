@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: MIT
 """Deterministic version of scrolltest.py, including ANE and vs macOS."""
 
+import contextlib
 import copy
+import html
+import io
 import json
+import os
+import re
+import tempfile
 import unittest
+from unittest import mock
 
 try:
     from textual.coordinate import Coordinate
@@ -93,3 +100,44 @@ class TestRedact(unittest.TestCase):
         self.assertNotIn("aa:bb:cc", text)
         self.assertNotIn("labhost", text)
         self.assertIn("<wifi> -50 dBm", text)
+
+    def test_host_name_is_redacted_by_default(self):
+        from aurora_diag import dashboard
+        cap = {"host": "labhost.lan", "kernel": "7.3.0-58.fc44.aurora.aarch64",
+               "machine": {"model": "Apple Mac mini (M2, 2023)", "board": "apple,j473"},
+               "readings": [{"id": "busy", "cat": "gpu", "value": 5}],
+               "log": ['{"event":"snapshot","host":"labhost.lan","file":"labhost-7.3.json"}']}
+        r = dashboard.redact(cap)
+        self.assertEqual(r["host"], "<host>")
+        self.assertEqual(r["log"], ['{"event":"snapshot","host":"<host>","file":"<host>-7.3.json"}'])
+        # Names that are also in the kernel release, the model, the board or a reading's category.
+        for name in ("aurora", "arch", "mini", "j473", "gpu"):
+            self.assertEqual(dashboard.redact(dict(cap, host=name)), dict(cap, host="<host>"), name)
+
+    def test_long_ssid_in_the_radio_tile(self):
+        from aurora_diag import dashboard, sections, sysfs
+        link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: MyLabNet-5GHz-Upstairs\n\tsignal: -50 dBm\n"
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(sysfs, "ROOT", root), \
+             mock.patch.object(sections, "_run", lambda cmd, **kw: (0, link if cmd[-1] == "link" else "")):
+            os.makedirs(os.path.join(root, "sys/class/net/wlan0/wireless"))
+            radio = sections.radio()
+        r = dashboard.redact({"host": "labhost", "sections": {"radio": radio}})
+        self.assertEqual(r["sections"]["radio"]["headline"], "<wifi> -50 dBm")
+        self.assertNotIn("MyLabNet", json.dumps(r))
+
+    @unittest.skipIf(Dash is None, "Textual is optional; install it to render screenshots")
+    def test_screenshot_shows_no_host_name(self):
+        from aurora_diag import cli
+        cap = dict(capture(), host="labhost")
+        cap["machine"]["board"] = "apple,j616s"
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "capture.json")
+            with open(path, "w") as f:
+                json.dump(cap, f)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.main(["--log", os.devnull, "screenshot", path, "-o", d, "--tab", "overview"])
+            svg = out.getvalue().strip()
+            with open(svg, encoding="utf-8") as f:
+                text = html.unescape(f.read()).replace("\xa0", " ")
+        self.assertEqual(re.findall(r"capture from (\S+)", text), ["<host>"])
+        self.assertEqual(os.path.basename(svg), "apple-j616s-overview.svg")
