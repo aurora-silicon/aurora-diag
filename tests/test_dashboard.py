@@ -147,6 +147,25 @@ class TestRedact(unittest.TestCase):
         # The Log tab leaves out a line that is no JSON any more: a quote in --host must not break it.
         self.assertEqual(json.loads(dashboard.redact(cap, 'M4 Pro 14"')["log"][0])["file"], 'M4 Pro 14"-7.3.json')
 
+    def test_empty_network_name(self):
+        from aurora_diag import dashboard
+        cap = {"host": "zeus", "cmdline": "ro quiet", "radio": {"title": "Wi-Fi wlan0", "rows": [["SSID", ""]]}, "log": []}
+        self.assertEqual(dashboard.redact(cap), dict(cap, host="<host>"))
+
+    def test_only_text_is_a_host_name(self):
+        from aurora_diag import dashboard
+        for host in (5, ["a"], None):
+            with self.subTest(host=host):
+                line = json.dumps({"event": "x", "host": host, "file": "zeus-7.3.json"}, separators=(",", ":"))
+                self.assertEqual(dashboard.redact({"host": "zeus", "log": [line]})["log"], [line.replace("zeus", "<host>")])
+                self.assertEqual(dashboard.redact({"host": host, "kernel": "7.3.0", "log": []}), {"host": "<host>", "kernel": "7.3.0", "log": []})
+
+    def test_log_line_that_is_no_object(self):
+        from aurora_diag import dashboard
+        log = ['"zeus says hi"\n', '["zeus", 1]\n', "5\n", 'ost":"zeus","file":"zeus-7.3.json"}\n', None]
+        self.assertEqual(dashboard.redact({"host": "zeus", "log": log})["log"],
+                         ['"<host> says hi"\n', '["<host>", 1]\n', "5\n", 'ost":"<host>","file":"<host>-7.3.json"}\n', None])
+
     def test_long_ssid_in_the_radio_tile(self):
         from aurora_diag import dashboard, sections, sysfs
         link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: MyLabNet-5GHz-Upstairs\n\tsignal: -50 dBm\n"
