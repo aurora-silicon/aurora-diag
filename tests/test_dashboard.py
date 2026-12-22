@@ -106,12 +106,14 @@ class TestRedact(unittest.TestCase):
         cap = {"host": "labhost.lan", "kernel": "7.3.0-58.fc44.aurora.aarch64",
                "machine": {"model": "Apple Mac mini (M2, 2023)", "board": "apple,j473"},
                "readings": [{"id": "busy", "cat": "gpu", "value": 5}],
+               "slow": {"gl": {"renderer": "Apple M2 (G14G B0)"}},
                "log": ['{"event":"snapshot","host":"labhost.lan","file":"labhost-7.3.json"}']}
         r = dashboard.redact(cap)
         self.assertEqual(r["host"], "<host>")
         self.assertEqual(r["log"], ['{"event":"snapshot","host":"<host>","file":"<host>-7.3.json"}'])
-        # Names that are also in the kernel release, the model, the board or a reading's category.
-        for name in ("aurora", "arch", "mini", "j473", "gpu"):
+        cap["log"] = []  # there labhost would be an earlier name of these Macs
+        # Names that are also in the kernel release, the model, the board, a reading's category or, with a capital, the GPU's name.
+        for name in ("aurora", "arch", "mini", "j473", "gpu", "apple"):
             self.assertEqual(dashboard.redact(dict(cap, host=name)), dict(cap, host="<host>"), name)
 
     def test_names_and_addresses_inside_each_other(self):
@@ -126,6 +128,24 @@ class TestRedact(unittest.TestCase):
             with self.subTest(host=host, ssid=ssid):
                 self.assertEqual(dashboard.redact(cap(host, ssid, ssid[:sections.TILE_SSID], "aa:bb:cc:dd:ee:ff")),
                                  cap("<host>", "<wifi>", "<wifi>", "xx:xx:xx:xx:xx:xx"))
+
+    def test_host_name_in_an_lvm_volume_group(self):
+        from aurora_diag import dashboard
+        cmdline = "root=/dev/mapper/fedora_alices--macbook-root ro rd.lvm.lv=fedora_alices-macbook/root"
+        for host in ("alices-macbook", "Alices-MacBook.lan"):
+            self.assertEqual(dashboard.redact({"host": host, "cmdline": cmdline})["cmdline"],
+                             "root=/dev/mapper/fedora_<host>-root ro rd.lvm.lv=fedora_<host>/root", host)
+
+    def test_names_in_log_lines(self):
+        from aurora_diag import dashboard
+        cap = {"host": "zeus", "radio": {"title": "Wi-Fi wlan0", "rows": [["SSID", 'Home "5G"']]}, "log": [json.dumps(r) for r in (
+            {"host": "alices-macbook", "event": "snapshot", "file": "alices-macbook-7.3.json"},  # before the Mac was renamed
+            {"host": "zeus", "event": "error", "error": 'failed:\nzeus is on Home "5G"'})]}
+        self.assertEqual([json.loads(line) for line in dashboard.redact(cap)["log"]], [
+            {"host": "<host>", "event": "snapshot", "file": "<host>-7.3.json"},
+            {"host": "<host>", "event": "error", "error": "failed:\n<host> is on <wifi>"}])
+        # The Log tab leaves out a line that is no JSON any more: a quote in --host must not break it.
+        self.assertEqual(json.loads(dashboard.redact(cap, 'M4 Pro 14"')["log"][0])["file"], 'M4 Pro 14"-7.3.json')
 
     def test_long_ssid_in_the_radio_tile(self):
         from aurora_diag import dashboard, sections, sysfs

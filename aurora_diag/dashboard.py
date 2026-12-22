@@ -125,10 +125,21 @@ MAC = re.compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
 KEEP = ("attr", "cat", "kind", "level", "machine")
 
 
+def _record(line):
+    """The object in a log line, or the line as it is if it was cut off."""
+    try:
+        return json.loads(line)
+    except ValueError:
+        return line
+
+
 def redact(d, host=None):
     """A copy of a capture safe to publish: Wi-Fi network names, MAC and
     Bluetooth addresses and the host name replaced, the host name by `host`
     or else by "<host>", as in a report. Screenshots use it."""
+    # In the JSON text of a log line an escape can hide a name: the n of \n
+    # joins the word after it, and \" stands for a quote in a network name.
+    d = dict(d, log=[_record(line) for line in d.get("log") or []])
     ssids = set()
 
     def find(o):
@@ -146,16 +157,20 @@ def redact(d, host=None):
     # The Radio tile holds a long name cut to TILE_SSID characters.
     names = ssids | {s[:sections.TILE_SSID] for s in ssids}
     host = host or "<host>"
-    old_host = d.get("host") or ""
-    # The names a report takes out: full and short, but not a distribution's
-    # default ("aurora" is also in the kernel release). Whole words only:
-    # "arch" is also in aarch64.
-    hosts = [w for w, _ in privacy.Redactor(hosts=[old_host, old_host.split(".")[0]]).words]
+    # The host name now and when each log line was written, full and short.
+    # Also in lower case: Fedora's installer names an LVM volume group that way.
+    hosts = {r.get("host") or "" for r in [d] + d["log"] if isinstance(r, dict)}
+    hosts |= {h.split(".")[0] for h in hosts}
+    hosts |= {h.lower() for h in hosts}
+    # As in a report, a distribution's default name stays: "aurora" is also in
+    # the kernel release.
+    hosts = [w for w, _ in privacy.Redactor(hosts=hosts).words]
     # All in one pass, the longest first, so that none is broken up by another
     # one inside it: the host "alice-home" on the network "home", or a host
     # "aa" in a MAC address (17 characters).
     parts = [(17, MAC.pattern)] + [(len(n), re.escape(n)) for n in names]
-    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w)) for w in hosts]
+    # Whole words only: "arch" is also in aarch64. LVM doubles each hyphen.
+    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w).replace(r"\-", "--?")) for w in hosts]
     rx = re.compile("|".join(p for _, p in sorted(parts, reverse=True)))
 
     def shown(m):
@@ -169,7 +184,9 @@ def redact(d, host=None):
         if isinstance(o, list):
             return [clean(v) for v in o]
         return o
-    return dict(clean(d), host=host)
+    d = dict(clean(d), host=host)
+    d["log"] = [r if isinstance(r, str) else json.dumps(r, separators=(",", ":")) for r in d["log"]]
+    return d
 
 
 def load(path):
