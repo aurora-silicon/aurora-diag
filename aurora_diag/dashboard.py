@@ -144,23 +144,26 @@ def redact(d, host=None):
                 find(v)
     find(d)
     # The Radio tile holds a long name cut to TILE_SSID characters.
-    names = sorted(ssids | {s[:sections.TILE_SSID] for s in ssids}, key=len, reverse=True)
+    names = ssids | {s[:sections.TILE_SSID] for s in ssids}
     host = host or "<host>"
     old_host = d.get("host") or ""
     # The names a report takes out: full and short, but not a distribution's
     # default ("aurora" is also in the kernel release). Whole words only:
     # "arch" is also in aarch64.
-    hosts = [re.escape(w) for w, _ in privacy.Redactor(hosts=[old_host, old_host.split(".")[0]]).words]
-    host_rx = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(hosts)) if hosts else None
+    hosts = [w for w, _ in privacy.Redactor(hosts=[old_host, old_host.split(".")[0]]).words]
+    # All in one pass, the longest first, so that none is broken up by another
+    # one inside it: the host "alice-home" on the network "home", or a host
+    # "aa" in a MAC address (17 characters).
+    parts = [(17, MAC.pattern)] + [(len(n), re.escape(n)) for n in names]
+    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w)) for w in hosts]
+    rx = re.compile("|".join(p for _, p in sorted(parts, reverse=True)))
+
+    def shown(m):
+        return "<wifi>" if m[0] in names else "xx:xx:xx:xx:xx:xx" if MAC.fullmatch(m[0]) else host
 
     def clean(o):
         if isinstance(o, str):
-            for n in names:
-                o = o.replace(n, "<wifi>")
-            o = MAC.sub("xx:xx:xx:xx:xx:xx", o)
-            if host_rx:
-                o = host_rx.sub(lambda m: host, o)
-            return o
+            return rx.sub(shown, o)
         if isinstance(o, dict):
             return {k: v if k in KEEP else clean(v) for k, v in o.items()}
         if isinstance(o, list):

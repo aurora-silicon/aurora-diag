@@ -114,6 +114,19 @@ class TestRedact(unittest.TestCase):
         for name in ("aurora", "arch", "mini", "j473", "gpu"):
             self.assertEqual(dashboard.redact(dict(cap, host=name)), dict(cap, host="<host>"), name)
 
+    def test_names_and_addresses_inside_each_other(self):
+        from aurora_diag import dashboard, sections
+
+        def cap(host, ssid, tile, mac):
+            return {"host": host, "cmdline": "systemd.hostname=%s ifname=wlan0:%s" % (host, mac),
+                    "log": ['{"event":"snapshot","host":"%s","file":"%s-7.3.json"}' % (host, host)],
+                    "radio": {"headline": tile + " -50 dBm", "tables": [{"title": "Wi-Fi wlan0", "rows": [["SSID", ssid]]}]}}
+        for host, ssid in (("alice-home", "home"), ("Alices-MacBook", "MacBook"), ("home-server", "home"),
+                           ("alices", "alices-iphone-hotspot"), ("aa", "MyLabNet"), ("labhost", "bb")):
+            with self.subTest(host=host, ssid=ssid):
+                self.assertEqual(dashboard.redact(cap(host, ssid, ssid[:sections.TILE_SSID], "aa:bb:cc:dd:ee:ff")),
+                                 cap("<host>", "<wifi>", "<wifi>", "xx:xx:xx:xx:xx:xx"))
+
     def test_long_ssid_in_the_radio_tile(self):
         from aurora_diag import dashboard, sections, sysfs
         link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: MyLabNet-5GHz-Upstairs\n\tsignal: -50 dBm\n"
