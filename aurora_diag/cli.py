@@ -1044,7 +1044,7 @@ def parser():
     x.add_argument("--tab", help="comma list of tabs (overview,sensors,clocks,fans,gpu,ane,compare,subsys,services,coverage,log) "
                    "and drill-downs (show-cpu, show-health, show-audio, ...)")
     x.add_argument("--light", action="store_true", help="light theme")
-    x.add_argument("--no-redact", action="store_true", help="keep Wi-Fi names, MAC addresses and the host name (redacted by default)")
+    x.add_argument("--no-redact", action="store_true", help="keep Wi-Fi names, MAC addresses, login names and the host name (redacted by default)")
     x.add_argument("--png", action="store_true", help="also write PNGs (rsvg-convert, cairosvg, or qlmanage+sips on macOS)")
     x = sub.add_parser("tui", help="interactive dashboard for humans")
     x.add_argument("--snapshot", help="show a saved `list --json` capture instead of this machine (read only)")

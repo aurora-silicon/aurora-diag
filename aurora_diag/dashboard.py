@@ -120,6 +120,7 @@ def dump(m, path):
 
 
 MAC = re.compile(r"\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b")
+HOME = re.compile(r"(?<=/home/)[^/\s:]+")   # somebody's folder, whatever its name
 # Never personal, even on a Mac called "gpu" or "mini": what the dashboard
 # picks its rows by, and the model and board in the device tree.
 KEEP = ("attr", "cat", "kind", "level", "machine")
@@ -136,12 +137,12 @@ def _record(line):
 
 def redact(d, host=None):
     """A copy of a capture safe to publish: Wi-Fi network names, MAC and
-    Bluetooth addresses and the host name replaced, the host name by `host`
-    or else by "<host>", as in a report. Screenshots use it."""
+    Bluetooth addresses, login names and the host name replaced, the host
+    name by `host` or else by "<host>", as in a report. Screenshots use it."""
     # In the JSON text of a log line an escape can hide a name: the n of \n
     # joins the word after it, and \" stands for a quote in a network name.
     d = dict(d, log=[_record(line) for line in d.get("log") or []])
-    ssids = set()
+    ssids, users = set(), set()
 
     def find(o):
         if isinstance(o, dict):
@@ -149,11 +150,18 @@ def redact(d, host=None):
                 for r in o["rows"]:
                     if len(r) >= 2 and r[0] == "SSID" and isinstance(r[1], str) and r[1] != "not connected":
                         ssids.add(r[1])
+            # Who runs a user unit or a demo, and whose fingerprints are enrolled.
+            if isinstance(o.get("user"), str):
+                users.add(o["user"])
+            if isinstance(o.get("fprint_users"), dict):
+                users.update(o["fprint_users"])
             for v in o.values():
                 find(v)
         elif isinstance(o, list):
             for v in o:
                 find(v)
+        elif isinstance(o, str):
+            users.update(HOME.findall(o))
     find(d)
     # The Radio tile holds a long name cut to TILE_SSID characters.
     names = ssids | {s[:sections.TILE_SSID] for s in ssids}
@@ -164,24 +172,32 @@ def redact(d, host=None):
     hosts |= {h.split(".")[0] for h in hosts}
     hosts |= {h.lower() for h in hosts}
     # As in a report, a distribution's default name stays: "aurora" is also in
-    # the kernel release.
-    hosts = [w for w, _ in privacy.Redactor(hosts=hosts).words]
+    # the kernel release. "user" is a word in the tool's own texts.
+    words = [w for w, _ in privacy.Redactor(names=users - {"aurora", "user"}, hosts=hosts).words]
     # All in one pass, the longest first, so that none is broken up by another
     # one inside it: the host "alice-home" on the network "home", or a host
     # "aa" in a MAC address (17 characters).
     parts = [(17, MAC.pattern)] + [(len(n), re.escape(n)) for n in names if n]
     # Whole words only: "arch" is also in aarch64. LVM doubles each hyphen.
-    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w).replace(r"\-", "--?")) for w in hosts]
-    rx = re.compile("|".join(p for _, p in sorted(parts, reverse=True)))
+    parts += [(len(w), r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(w).replace(r"\-", "--?")) for w in words]
+    rx = re.compile("|".join([HOME.pattern] + [p for _, p in sorted(parts, reverse=True)]))
 
     def shown(m):
-        return "<wifi>" if m[0] in names else "xx:xx:xx:xx:xx:xx" if MAC.fullmatch(m[0]) else host
+        return ("<wifi>" if m[0] in names else "xx:xx:xx:xx:xx:xx" if MAC.fullmatch(m[0]) else
+                "<user>" if m[0] in users else host)
 
     def clean(o):
         if isinstance(o, str):
             return rx.sub(shown, o)
         if isinstance(o, dict):
-            return {k: v if k in KEEP else clean(v) for k, v in o.items()}
+            o = {k: v if k in KEEP else clean(v) for k, v in o.items()}
+            # By itself a login name always goes, also "user" or a single letter.
+            if isinstance(o.get("user"), str):
+                o["user"] = "<user>"
+            if isinstance(o.get("fprint_users"), dict):
+                prints = o["fprint_users"].values()   # the names are the keys: number them, or two would become one
+                o["fprint_users"] = {"<user>" if i == 1 else "<user %d>" % i: n for i, n in enumerate(prints, 1)}
+            return o
         if isinstance(o, list):
             return [clean(v) for v in o]
         return o
