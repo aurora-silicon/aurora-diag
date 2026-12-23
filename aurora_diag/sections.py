@@ -643,12 +643,8 @@ def cached(key, ttl, fn):
 
 
 def audio_section(rs=None):
-    from . import audio
+    from . import audio, services
     rs = rs if rs is not None else audio.speaker_protection()
-    byid = {r["id"]: r["value"] for r in rs}
-    coils = [r["value"] for r in rs if r["attr"] == "t_coil_C" and isinstance(r["value"], (int, float))]
-    sg = {"service": byid.get("speaker.speakerguardd.service"), "armed": byid.get("speaker.speakerguardd.armed"),
-          "hottest_coil_C": max(coils) if coils else None}
     model = {}
     meta = []
     for r in rs:
@@ -659,8 +655,10 @@ def audio_section(rs=None):
         elif r["id"].startswith("speaker."):
             meta.append([r["id"].split(".", 1)[1], "%s%s" % (r["value"], (" " + r["unit"]) if r.get("unit") else "")])
     tables = [table("Protection state", ("field", "value"), meta)]
+    sg = services.speakerguardd(rs)
     if model:
-        tables.append(table("Speakers (speakerguardd model: coil and magnet temperature, power, measured V)",
+        title = "Speakers (speakerguardd model: %s)" if sg["model_live"] else "Last speakerguardd model, not known to be live (%s)"
+        tables.append(table(title % "coil and magnet temperature, power, measured V",
                             ["speaker"] + list(next(iter(model.values()))), [[n] + list(f.values()) for n, f in model.items()]))
     amps = []
     for h in sysfs.listdir("/sys/class/hwmon"):
@@ -695,36 +693,17 @@ def audio_section(rs=None):
         if rc == 0 and out.strip():
             mute = out.strip()
             tables.insert(1, table("Default output (PipeWire, %s)" % u.pw_name, ("field", "value"), [["volume", out.strip()]]))
-    svc = sg.get("service")
-    v2 = byid.get("speaker.speakerguardd-v2.service")
-    v2_graph = byid.get("speaker.speakerguardd-v2.graph.result")
-    v2_amps = [v for k, v in byid.items() if k.startswith("speaker.speakerguardd-v2.session.") and k.endswith(".amps")]
-    if v2 in ("active", "failed"):
-        # speakerguardd v2 governs the speakers; the older daemons stay down beside it.
-        v2_lvl = "fail" if v2 == "failed" else ("ok" if v2_graph in (None, "pass") else "warn")
-        prot = item("speakerguardd", v2_lvl, "speakerguardd v2 %s, graph %s, amps %s" % (
-            v2, v2_graph or "unreadable (needs root)", v2_amps[0] if v2_amps else "-"))
-        svc_shown = "v2 " + v2
-    else:
-        prot = item("speakerguardd", "ok" if svc == "active" else ("absent" if svc in (None, "unknown", "inactive") and not model else "warn"),
-                    "speakerguardd %s, armed %s, hottest coil %s C" % (svc, sg.get("armed"), sg.get("hottest_coil_C")))
-        v2_lvl = None
-        svc_shown = svc
-    items = [prot,
-             item("speaker model", "ok" if model else ("off" if v2_lvl else "absent"),
-                  "%d speakers modelled" % len(model) if model else
-                  ("speakerguardd v2 keeps its model inside the daemon" if v2_lvl else
-                   "no /run/speakerguardd/state (needs root, or speakerguardd is not running)")),
+    lvl, prot = services.speaker_verdict(sg)
+    items = [item("speakerguardd", "absent" if lvl == "off" else lvl, prot),
              item("amplifier temperatures", "ok" if amps else "absent", "%d amps" % len(amps) if amps else "no amplifier hwmon device"),
              item("ALSA cards", "ok" if cards else "absent", ", ".join(c[1] for c in cards) if cards else "no sound card"),
              item("default output", "ok" if mute else "absent", mute or "no desktop session with PipeWire to ask")]
-    lvl = v2_lvl or ("ok" if svc == "active" else ("warn" if model or svc == "failed" else "off"))
     return section("audio", "Audio & speaker protection", items, tables,
-                   headline=("speakerguardd v2 %s\ngraph %s" % (v2, v2_graph or "-")) if v2_lvl else
-                   "%s, armed %s\nhottest coil %s" % (svc or "-", sg.get("armed"), ("%.1f C" % max(coils)) if coils else "-"),
-                   spark=sg["hottest_coil_C"], level=lvl,
+                   headline=re.split(r": | \(", prot)[0].replace(", ", "\n", 1), level=lvl,
+                   spark=sg["hottest_coil_C"] if sg["model_live"] else None,
                    facts={"cards": [c[1] for c in cards], "speakers": sorted(model), "amps": len(amps),
-                          "speakerguardd": svc_shown})
+                          "speakerguardd": ", ".join(("" if key == "service" else key + " ") + sg[key] for key, _ in audio.DAEMONS.values()
+                                                     if sg[key] in ("active", "failed")) or sg["service"]})
 
 
 # -- sensors: IIO, motion, lid, buttons, jack ------------------------------------------

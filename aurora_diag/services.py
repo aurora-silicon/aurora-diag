@@ -267,18 +267,79 @@ def touchid():
     return out
 
 
-def speakerguardd():
-    rs = audio.speaker_protection()
-    by = {r["id"]: r["value"] for r in rs}
+def speakerguardd(rs=None):
+    rs = rs if rs is not None else audio.speaker_protection()
+    by = {r["id"]: r for r in rs}
+    val = {id_: r["value"] for id_, r in by.items()}
+    units = {key: by.get("speaker.%s.service" % unit, {}) for unit, (key, _) in audio.DAEMONS.items()}
     coils = {r["id"].replace("speaker.speakerguardd.", ""): r["value"] for r in rs
              if r["attr"] in ("t_coil_C", "t_magnet_C") and isinstance(r["value"], (int, float))}
-    amps = [v for k, v in by.items() if k.startswith("speaker.speakerguardd-v2.session.") and k.endswith(".amps")]
-    return {"v2": by.get("speaker.speakerguardd-v2.service"),
-            "v2_graph": by.get("speaker.speakerguardd-v2.graph.result"),
+    amps = [v for k, v in val.items() if k.startswith("speaker.speakerguardd-v2.session.") and k.endswith(".amps")]
+    return {**{key: r.get("value") for key, r in units.items()},
+            "start": {key: r.get("label") for key, r in units.items()},
+            "v2_steps": {s: val[id_] for s in audio.V2_STEPS if (id_ := "speaker.speakerguardd-v2." + s) in val},
+            "v2_graph": val.get("speaker.speakerguardd-v2.graph.result"),
+            "v2_graph_error": val.get("speaker.speakerguardd-v2.graph"),
             "v2_amps": amps[0] if amps else None,
-            "service": by.get("speaker.speakerguardd.service"), "armed": by.get("speaker.speakerguardd.armed"),
-            "speakersafetyd": by.get("speaker.speakersafetyd.service"),
-            "model_temperatures_C": coils, "hottest_coil_C": max((v for k, v in coils.items() if k.endswith(".t_coil_C")), default=None)}
+            "armed": val.get("speaker.speakerguardd.armed"), "state_error": val.get("speaker.speakerguardd.state"),
+            "model_temperatures_C": coils,
+            "hottest_coil_C": max((v for k, v in coils.items() if k.endswith(".t_coil_C")), default=None),
+            # 0.1 and k114 write the model. The file stays when they stop.
+            "model_live": bool(coils) and "active" in (val.get("speaker.speakerguardd.service"),
+                                                       val.get("speaker.speakerguardd-k114.service")),
+            "has_speaker": audio.has_speaker()}
+
+
+def _daemon_report(key, sg):
+    """What a running daemon publishes about itself."""
+    if key == "v2":
+        return ", graph %s, amps %s" % (sg.get("v2_graph") or sg.get("v2_graph_error") or "not reported", sg.get("v2_amps") or "-")
+    if key == "speakersafetyd":
+        return ""
+    if sg.get("hottest_coil_C") is None:
+        return ", state %s" % (sg.get("state_error") or "not reported")
+    return ", armed %s, hottest coil %.1f C" % (sg.get("armed"), sg["hottest_coil_C"])
+
+
+def speaker_verdict(sg):
+    """(level, text) for what protects the speakers; "off" when there are none.
+    Every command uses this one.
+
+    A daemon that runs has lifted the kernel's own limit. So say that the limit
+    holds only when every daemon is known to be stopped, and "ok" only for one
+    daemon that is known to run."""
+    held, why = ": the kernel's own limit holds the speakers", " (`journalctl -b -u 'speaker*'` says why)"
+    states = {key: sg.get(key) or "unknown" for key, _ in audio.DAEMONS.values()}
+    active = [key for key, state in states.items() if state == "active"]
+    steps = ["speakerguardd-v2-%s failed" % s for s, state in (sg.get("v2_steps") or {}).items() if state == "failed"]
+    failed = steps or "failed" in states.values()
+    said = ", ".join(["%s %s%s" % (name, states[key], _daemon_report(key, sg) if key in active else "")
+                      for key, name in audio.DAEMONS.values() if states[key] != "inactive"] + steps)
+    if len(active) > 1:
+        return "fail", said + ": only one of them can hold the speakers"
+    if failed and not active:
+        if set(states.values()) == {"inactive"}:
+            said += ", and speakerguardd v2 requires it" + held + why
+        return "fail", said
+    if not set(states.values()) <= {"active", "inactive", "failed"}:
+        return "warn", said
+    if active:
+        if active == ["v2"]:  # it replaces the others, so their failure is history
+            good = sg.get("v2_graph") in (None, "pass") and not steps
+        else:  # 0.1 and k114 write their state twice a second, from the moment they have the card
+            good = not failed and (active == ["speakersafetyd"] or sg.get("hottest_coil_C") is not None or sg.get("state_error"))
+        return "ok" if good else "warn", said
+    if not sg.get("has_speaker", True):
+        return "off", "the kernel drives no internal speaker, no speaker protection daemon runs"
+
+    how = {name: (sg.get("start") or {}).get(key) or "unknown" for key, name in audio.DAEMONS.values()}
+    how = {name: start for name, start in how.items() if start != "not installed"}
+    if not how:
+        return "fail", "no speaker protection daemon is installed" + held
+    text = "no speaker protection daemon runs (%s)%s" % (", ".join("%s %s" % s for s in how.items()), held)
+    if set(how.values()) - {"disabled", "masked"}:  # those two are somebody's choice
+        text += why
+    return "fail" if {"bad-setting", "error"} & set(how.values()) else "warn", text
 
 
 def all_services():

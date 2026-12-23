@@ -159,7 +159,7 @@ class AudioHardeningTests(HardeningTestBase):
         _write(self.root, "/run/speakerguardd/state",
                "speakerguardd-state 3\narmed\narmed 1\n\nspeaker before 1.0\n# speaker name t_coil_C reduction_dB\n"
                "speaker left nan -inf\nspeaker right 32.5 0.000\nspeaker huge " + "9" * 400 + " 0\nspeaker short 1.0\nspeaker\n# end of")
-        with mock.patch.object(audio, "_systemctl_active", return_value="active"):
+        with mock.patch.object(audio, "_daemon_units", return_value={}):
             rs = audio.speaker_protection()
         by = {r["id"].replace("speaker.speakerguardd.", ""): r["value"] for r in rs if r["path"] == audio.SG_STATE}
         self.assertEqual(by, {"speakerguardd-state": 3, "armed": 1, "speaker.left.t_coil_C": "nan",
@@ -206,16 +206,16 @@ class AudioHardeningTests(HardeningTestBase):
         self.assertIn("alsa.J316.Master", ctrl_ids)
         self.assertNotIn("alsa.USB.Ghost", ctrl_ids)
 
-    def test_systemctl_active_uses_errors_replace(self):
+    def test_daemon_units_uses_errors_replace(self):
         seen_kw = {}
 
         def fake_run(cmd, **kw):
             seen_kw.update(kw)
-            return subprocess.CompletedProcess(cmd, 0, stdout="active\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Id=speakerguardd.service\nActiveState=active\n", stderr="")
 
         with mock.patch("shutil.which", return_value="/usr/bin/systemctl"), \
              mock.patch("subprocess.run", side_effect=fake_run):
-            self.assertEqual(audio._systemctl_active("speakerguardd.service"), "active")
+            self.assertEqual(audio._daemon_units(), {"speakerguardd": ("active", None)})
         self.assertEqual(seen_kw.get("errors"), "replace")
 
 

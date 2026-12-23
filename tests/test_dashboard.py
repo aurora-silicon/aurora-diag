@@ -19,7 +19,7 @@ try:
 except ImportError:
     Dash = None
 
-from aurora_diag import comparison
+from aurora_diag import comparison, services
 
 
 def capture():
@@ -71,6 +71,22 @@ class TestDashboardScroll(unittest.IsolatedAsyncioTestCase):
                 t = app.query_one("#t-services", DataTable)
                 chip = next(r[0] for r in map(t.get_row_at, range(t.row_count)) if r[1] == "SEP host state files")
                 self.assertIn(color, str(chip.style))
+
+    async def test_services_tab_shows_the_speaker_verdict(self):
+        stopped = {"v2": "inactive", "speakersafetyd": "inactive", "service": "inactive", "k114": "inactive"}
+        app = Dash(capture=capture())
+        async with app.run_test(size=(140, 20)) as pilot:
+            for change, color in (({"service": "active", "hottest_coil_C": 51.0}, "green"), ({"service": "active"}, "orange"),
+                                  ({"service": "failed"}, "red"),
+                                  ({"v2": "active", "v2_graph": "fail"}, "orange"), ({"v2": "active", "service": "active"}, "red"),
+                                  ({"start": {"v2": "disabled"}}, "orange"), (dict.fromkeys(stopped), "orange")):
+                sg = dict(stopped, **change)
+                app.apply_slow(dict(app.data["slow"], services={"speakerguardd": sg}))
+                await pilot.pause(0.05)
+                t = app.query_one("#t-services", DataTable)
+                level, name, text = t.get_row_at(t.row_count - 1)
+                self.assertEqual((name, text), ("speaker protection", services.speaker_verdict(sg)[1]))
+                self.assertIn(color, str(level.style), sg)
 
     async def test_device_added_preserves_view_and_old_capture_works(self):
         app = Dash(capture=capture())

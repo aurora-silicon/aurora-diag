@@ -10,6 +10,12 @@ from aurora_diag import privacy, services, suite, sysfs
 from aurora_diag.machine import Machine
 
 
+# What services.speakerguardd() says when the gate skipped v2 and nothing else is installed.
+STOPPED = {"v2": "inactive", "speakersafetyd": "inactive", "service": "inactive", "k114": "inactive",
+           "start": {"v2": "skipped by its condition", "speakersafetyd": "not installed", "service": "not installed",
+                     "k114": "not installed"}}
+
+
 def _write(root, rel, content):
     path = os.path.join(root, rel.lstrip("/"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -38,9 +44,8 @@ class SuiteAudioTest(unittest.TestCase):
     def test_audio_read_only_with_sgv2_active(self):
         m = Machine()
         red = privacy.Redactor([], [], [], [], uuids=True)
-        sg = {"v2": "active", "v2_graph": "pass", "v2_amps": "6", "speakersafetyd": "inactive"}
-        with mock.patch.object(services, "speakerguardd", return_value=sg), \
-             mock.patch.object(services, "system_units", return_value=[]):
+        sg = dict(STOPPED, v2="active", v2_graph="pass", v2_amps="6")
+        with mock.patch.object(services, "speakerguardd", return_value=sg):
             doc = suite.run_suites(m, names=["audio"], redactor=red)
         self.assertEqual(doc["result"], "pass")
         self.assertEqual(doc["mode"], "read-only")
@@ -52,20 +57,15 @@ class SuiteAudioTest(unittest.TestCase):
 
     def test_missing_alsa_cards_fail_speaker_cell_even_when_guard_passes(self):
         os.rename(os.path.join(self.root, "proc/asound"), os.path.join(self.root, "proc/asound.old"))
-        for state, units in (
-            ("active", []),
-            ("inactive", [{"unit": "speakerguardd-v2.service", "result": "exec-condition"}]),
-        ):
-            sg = {"v2": state, "speakersafetyd": "inactive"}
+        for state, level in (("active", "pass"), ("inactive", "warn")):
             with self.subTest(state=state), \
-                 mock.patch.object(services, "speakerguardd", return_value=sg), \
-                 mock.patch.object(services, "system_units", return_value=units):
+                 mock.patch.object(services, "speakerguardd", return_value=dict(STOPPED, v2=state)):
                 red = privacy.Redactor([], [], [], [], uuids=True)
                 doc = suite.run_suites(Machine(), names=["audio"], redactor=red)
                 audio = doc["suites"]["audio"]
                 by = {c["name"]: c for c in audio["checks"]}
                 self.assertEqual(by["audio.cards"]["level"], "fail")
-                self.assertEqual(by["audio.speakerguardd_v2"]["level"], "pass")
+                self.assertEqual(by["audio.speakerguardd_v2"]["level"], level)
                 self.assertEqual(doc["exit"], 2)
                 for cell in (audio["cells"]["speakers"], doc["cells"]["speakers"]):
                     self.assertEqual(cell["status"], "fail")
@@ -79,9 +79,8 @@ class SuiteAudioTest(unittest.TestCase):
         _write(self.root, "/sys/class/input/event4/device/name", "AppleJ413 Headphone Jack\n")
         m = Machine()
         red = privacy.Redactor([], [], [], [], uuids=True)
-        sg = {"v2": "active", "v2_graph": "pass", "v2_amps": "4", "speakersafetyd": "inactive"}
-        with mock.patch.object(services, "speakerguardd", return_value=sg), \
-             mock.patch.object(services, "system_units", return_value=[]):
+        sg = dict(STOPPED, v2="active", v2_graph="pass", v2_amps="4")
+        with mock.patch.object(services, "speakerguardd", return_value=sg):
             doc = suite.run_suites(m, names=["audio"], redactor=red)
         by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
         self.assertEqual(by["audio.headphones"]["level"], "pass")
@@ -90,9 +89,8 @@ class SuiteAudioTest(unittest.TestCase):
     def test_audio_refuses_audible_without_owner_allow(self):
         m = Machine()
         red = privacy.Redactor([], [], [], [], uuids=True)
-        sg = {"v2": "active", "v2_graph": "pass", "v2_amps": "6", "speakersafetyd": "inactive"}
-        with mock.patch.object(services, "speakerguardd", return_value=sg), \
-             mock.patch.object(services, "system_units", return_value=[]):
+        sg = dict(STOPPED, v2="active", v2_graph="pass", v2_amps="6")
+        with mock.patch.object(services, "speakerguardd", return_value=sg):
             doc = suite.run_suites(m, names=["audio"], options={"audible": True, "owner_allow_audible": False}, redactor=red)
         by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
         self.assertEqual(by["audio.playback"]["level"], "warn")
@@ -101,16 +99,22 @@ class SuiteAudioTest(unittest.TestCase):
 
     def test_audible_opt_in_is_not_playback_evidence(self):
         opts = {"audible": True, "owner_allow_audible": True}
-        for graph, legacy, level, state in (
-            ("pass", "inactive", "skip", "partial"),
-            (None, "inactive", "fail", "partial"),
-            ("fail", "inactive", "fail", "partial"),
-            ("pass", "active", "fail", "broken"),
+        for sg, level, state in (
+            (dict(v2="active", v2_graph="pass"), "skip", "partial"),
+            (dict(v2="active", v2_graph=None), "fail", "partial"),
+            (dict(v2="active", v2_graph="fail"), "fail", "partial"),
+            (dict(v2="active", v2_graph="pass", speakersafetyd="active"), "fail", "broken"),
+            # v2 leaves its graph file behind when it stops, so "pass" alone proves nothing.
+            (dict(v2_graph="pass"), "fail", "partial"),
+            (dict(v2="activating", v2_graph="pass"), "fail", "partial"),
+            (dict(v2="failed", v2_graph="pass"), "fail", "broken"),
+            (dict(v2=None, v2_graph="pass"), "fail", "partial"),
+            (dict(speakersafetyd="active", v2_graph="pass"), "fail", "partial"),
+            (dict(service="active", v2_graph="pass"), "fail", "partial"),
+            (dict(k114="active", v2_graph="pass"), "fail", "partial"),
         ):
-            sg = {"v2": "active", "v2_graph": graph, "speakersafetyd": legacy}
-            with self.subTest(graph=graph, legacy=legacy), \
-                 mock.patch.object(services, "speakerguardd", return_value=sg), \
-                 mock.patch.object(services, "system_units", return_value=[]):
+            with self.subTest(sg=sg), \
+                 mock.patch.object(services, "speakerguardd", return_value=dict(STOPPED, **sg)):
                 red = privacy.Redactor([], [], [], [], uuids=True)
                 doc = suite.run_suites(Machine(), names=["audio"], options=opts, redactor=red)
                 by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
@@ -118,30 +122,9 @@ class SuiteAudioTest(unittest.TestCase):
                 self.assertEqual(doc["cells"]["speakers"]["hv_state"], state)
                 self.assertTrue(doc["cells"]["speakers"]["passive"])
 
-    def test_audio_fails_if_legacy_speakersafetyd_active(self):
-        m = Machine()
-        red = privacy.Redactor([], [], [], [], uuids=True)
-        sg = {"v2": "inactive", "v2_graph": None, "v2_amps": None, "speakersafetyd": "active"}
-        with mock.patch.object(services, "speakerguardd", return_value=sg), \
-             mock.patch.object(services, "system_units", return_value=[]):
-            doc = suite.run_suites(m, names=["audio"], redactor=red)
-        self.assertEqual(doc["result"], "fail")
-        self.assertEqual(doc["cells"]["speakers"]["hv_state"], "broken")
-
-    def test_unit_re_matches_speakerguardd_v2_and_exec_condition_passes(self):
+    def test_unit_re_matches_speakerguardd_v2(self):
         self.assertIsNotNone(services.UNIT_RE.match("speakerguardd-v2.service"))
         self.assertIsNotNone(services.UNIT_RE.match("speakerguardd-v2-sleep.service"))
-        m = Machine()
-        red = privacy.Redactor([], [], [], [], uuids=True)
-        sg = {"v2": "inactive", "v2_graph": None, "v2_amps": None, "speakersafetyd": "inactive"}
-        units = [{"unit": "speakerguardd-v2.service", "active": "inactive", "result": "exec-condition"}]
-        with mock.patch.object(services, "speakerguardd", return_value=sg), \
-             mock.patch.object(services, "system_units", return_value=units):
-            doc = suite.run_suites(m, names=["audio"], redactor=red)
-        self.assertEqual(doc["result"], "pass")
-        by = {c["name"]: c for c in doc["suites"]["audio"]["checks"]}
-        self.assertEqual(by["audio.speakerguardd_v2"]["level"], "pass")
-        self.assertEqual(doc["cells"]["speakers"]["hv_state"], "partial")
 
 
 if __name__ == "__main__":

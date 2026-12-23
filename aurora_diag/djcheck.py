@@ -33,12 +33,12 @@ import threading
 import time
 import wave
 
-from . import __version__, privacy
+from . import __version__, privacy, services
 
 PASS, FAIL, WARN, INFO, SKIP = "PASS", "FAIL", "WARN", "INFO", "SKIP"
 ORDER = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3, SKIP: 4}
 MIN_KERNEL_RELEASE = 27  # kernel-aurora / linux-aurora 7.3.0-27: MCA buffer bound again
-LEGACY = ("speakersafetyd.service", "speakerguardd.service")
+LEGACY = ("speakersafetyd.service", "speakerguardd.service", "speakerguardd-k114.service")
 V2 = "speakerguardd-v2.service"
 GATES = ("/usr/libexec/speakerguardd-v2/speakerguardd-gate", "/usr/lib/speakerguardd-v2/speakerguardd-gate")  # Fedora, Arch
 DAEMON_ERRORS = re.compile(r"panick|Panic!|hw_params|Out of memory|ENOMEM|Invalid sample rate|EPERM|"
@@ -332,17 +332,15 @@ class Check:
         self.facts["units"] = st
         owner = active[0] if active else (s["wants"][0] if s["wants"] else None)
         self.facts["owner"] = owner
-        label = "protection daemon active"
+        lvl, why = services.speaker_verdict(services.speakerguardd())
+        status = {"ok": PASS, "warn": WARN}.get(lvl, FAIL)
+        # Two rules of this check alone: it looks for the published fix, so a
+        # daemon must run, and it should be v2.
         if not active:
-            self.row(g, label, FAIL, "none of %s is running (udev wants: %s)" % (
-                ", ".join((V2,) + LEGACY), " ".join(s["wants"]) or "nothing"))
-        elif len(active) > 1:
-            self.row(g, label, WARN, "multiple speaker protection daemons active: %s" % ", ".join(active))
-        elif owner == V2:
-            self.row(g, label, PASS, "%s (%s)" % (owner, st[owner].get("SubState")))
-        else:
-            self.row(g, label, WARN, "%s (%s; legacy speaker protection — "
-                     "the published default is speakerguardd v2)" % (owner, st[owner].get("SubState")))
+            status, why = FAIL, "%s (udev wants: %s)" % (why, " ".join(s["wants"]) or "nothing")
+        elif active[0] in LEGACY and status == PASS:
+            status, why = WARN, why + " (legacy speaker protection — the published default is speakerguardd v2)"
+        self.row(g, "protection daemon active", status, why)
         owner_log = ""
         if owner:
             r = st[owner].get("NRestarts", "?")
@@ -381,7 +379,7 @@ class Check:
         else:
             ok = "Speaker volumes unlocked" in last
             self.row(g, "speaker unlock on", PASS if ok else FAIL,
-                     (last.split(": ", 1)[-1] if last else "no unlock line: the kernel holds the speakers at the floor"))
+                     (last.split(": ", 1)[-1] if last else "no unlock line in this boot's kernel log"))
         self.avc(g)
         f = out(["systemctl", "--failed", "--no-legend", "--plain"])
         failed = [line.split()[0] for line in f.splitlines() if line.strip()]

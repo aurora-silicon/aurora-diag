@@ -20,7 +20,7 @@ import wave
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from aurora_diag import djcheck  # noqa: E402
+from aurora_diag import audio, djcheck  # noqa: E402
 
 
 def adt_node(props, children=()):
@@ -305,7 +305,9 @@ class SpeakerOwnerVerdict(unittest.TestCase):
                 return pcm_status
             return None
 
+        sg = {key: fake_unit_state(unit + ".service")["ActiveState"] for unit, (key, _) in audio.DAEMONS.items()}
         with unittest.mock.patch.object(djcheck, "unit_state", side_effect=fake_unit_state), \
+             unittest.mock.patch.object(djcheck.services, "speakerguardd", return_value=sg), \
              unittest.mock.patch.object(djcheck, "out", side_effect=fake_out), \
              unittest.mock.patch.object(djcheck, "read", side_effect=fake_read):
             checker.speaker_fix()
@@ -317,7 +319,7 @@ class SpeakerOwnerVerdict(unittest.TestCase):
             "macaudio: Speaker protection granted",
         )
         self.assertEqual(rows["protection daemon active"][0], djcheck.PASS)
-        self.assertIn(djcheck.V2, rows["protection daemon active"][1])
+        self.assertIn("speakerguardd v2 active", rows["protection daemon active"][1])
         self.assertEqual(rows["sense PCM open"][0], djcheck.PASS)
         self.assertEqual(rows["speakers unlocked (v2 lease)"][0], djcheck.PASS)
 
@@ -367,7 +369,7 @@ class SpeakerOwnerVerdict(unittest.TestCase):
         self.assertEqual(rows["protection daemon active"][0], djcheck.WARN)
         self.assertIn("legacy", rows["protection daemon active"][1])
 
-    def test_multiple_active_warns(self):
+    def test_multiple_active_fail(self):
         rows = self._run_group_a(
             {
                 djcheck.V2: {"ActiveState": "active", "SubState": "running", "NRestarts": "0"},
@@ -375,8 +377,8 @@ class SpeakerOwnerVerdict(unittest.TestCase):
             },
             "macaudio: Speaker protection granted",
         )
-        self.assertEqual(rows["protection daemon active"][0], djcheck.WARN)
-        self.assertIn("multiple", rows["protection daemon active"][1])
+        self.assertEqual(rows["protection daemon active"][0], djcheck.FAIL)
+        self.assertIn("only one", rows["protection daemon active"][1])
 
 
 

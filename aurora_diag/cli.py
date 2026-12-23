@@ -109,6 +109,7 @@ def summary(readings, machine):
             "speakerguardd_v2": by.get("speaker.speakerguardd-v2.service", {}).get("value"),
             "speakerguardd_v2_graph": by.get("speaker.speakerguardd-v2.graph.result", {}).get("value"),
             "speakerguardd": by.get("speaker.speakerguardd.service", {}).get("value"),
+            "speakerguardd_k114": by.get("speaker.speakerguardd-k114.service", {}).get("value"),
             "speakersafetyd": by.get("speaker.speakersafetyd.service", {}).get("value"),
             "armed": by.get("speaker.speakerguardd.armed", {}).get("value"),
             "hottest_coil_C": max(coils) if coils else None,

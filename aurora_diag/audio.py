@@ -16,6 +16,13 @@ import subprocess
 
 from . import sysfs
 
+# The units that can hold the speakers: {unit: (key in services.speakerguardd(),
+# name in texts)}. speakerguardd-k114 is 0.1 packaged for one Mac.
+DAEMONS = {"speakerguardd-v2": ("v2", "speakerguardd v2"), "speakersafetyd": ("speakersafetyd", "speakersafetyd"),
+           "speakerguardd": ("service", "speakerguardd 0.1"), "speakerguardd-k114": ("k114", "speakerguardd-k114")}
+# speakerguardd-v2 requires these units. When one of them fails, systemd drops
+# that start of v2, and v2 itself only reads "inactive".
+V2_STEPS = ("provision", "selfcheck", "switchtest")
 # speakerguardd 0.1 rewrites this file while it runs and leaves it there when it
 # stops: "name value" lines, a "# speaker name ..." line with the fields of the
 # model, then one "speaker" line for each speaker.
@@ -24,17 +31,6 @@ SG_STATE = "/run/speakerguardd/state"
 # session file per seat user (space separated key=value pairs).
 SGV2_GRAPH = "/run/speakerguardd-graph/state"
 SGV2_SESSIONS = "/run/speakerguardd/*/helper/session"
-
-
-def _systemctl_active(unit):
-    if not shutil.which("systemctl"):
-        return None
-    try:
-        r = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
-                           text=True, errors="replace", timeout=5)
-        return r.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 def parse_kv(text, sep=None):
@@ -59,10 +55,50 @@ def _number(text):
     return text
 
 
+def _daemon_units():
+    """{unit: (its state, whether systemd would start it)} for the daemons and
+    for what v2 requires, without what systemctl cannot say."""
+    if not shutil.which("systemctl"):
+        return {}
+    names = [d + ".service" for d in DAEMONS] + ["speakerguardd-v2-%s.service" % s for s in V2_STEPS]
+    try:
+        r = subprocess.run(["systemctl", "show", "--no-pager", "-p", "Id,LoadState,ActiveState,Result,WantedBy"] + names,
+                           capture_output=True, text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    units = {}
+    for u in (parse_kv(block) for block in r.stdout.split("\n\n")):
+        start = u.get("LoadState")
+        if start == "not-found":
+            start = "not installed"
+        elif start == "loaded":
+            # Not UnitFileState: Arch starts v2 through a link in /usr/lib, and
+            # systemd calls such a unit "disabled".
+            start = ("skipped by its condition" if u.get("Result") == "exec-condition" else
+                     "enabled" if u.get("WantedBy") else "disabled")
+        units[u.get("Id", "").removesuffix(".service")] = u.get("ActiveState"), start
+    return units
+
+
+def has_speaker():
+    """Whether the kernel drives an internal speaker, or its device tree says so.
+    The Mac mini J773s has one whose sound card is disabled there."""
+    for p in (sysfs.read("/proc/asound/pcm") or "").splitlines():
+        if re.search(r"\b(speakers?|tas\d+|sn012776|ssm\d+|macaudio)\b", p, re.I) and "playback" in p.lower():
+            return True
+    for base in ("/sys/firmware/devicetree/base", "/proc/device-tree"):
+        for entry in sysfs.listdir(base):
+            if entry == "sound" or entry.startswith("sound@"):
+                node = base + "/" + entry
+                if ("apple,macaudio" in sysfs.dt_strings(node + "/compatible")
+                        and sysfs.dt_strings(node + "/status") in ([], ["okay"], ["ok"])):
+                    return True
+    return False
+
+
 def speaker_protection():
-    """Readings for the protection daemons (speakerguardd v2 and the older
-    speakerguardd and speakersafetyd). Unreadable state (not root) is
-    reported as such, never guessed."""
+    """Readings for the daemons that can hold the speakers. Unreadable state
+    (not root) is reported as such, never guessed."""
     out = []
 
     def rd(id_, attr, value, unit=None, label=None, path=None):
@@ -70,8 +106,14 @@ def speaker_protection():
                     "label": label, "value": value, "unit": unit, "raw": str(value),
                     "path": path, "writable": False})
 
-    for unit in ("speakerguardd-v2", "speakerguardd", "speakersafetyd"):
-        rd("speaker.%s.service" % unit, "service", _systemctl_active(unit + ".service") or "unknown")
+    units = _daemon_units()
+    for d in DAEMONS:
+        state, start = units.get(d, (None, None))
+        rd("speaker.%s.service" % d, "service", state or "unknown", label=start)
+    for step in V2_STEPS:
+        state, start = units.get("speakerguardd-v2-" + step, (None, "not installed"))
+        if start != "not installed":
+            rd("speaker.speakerguardd-v2.%s" % step, step, state)
 
     if sysfs.exists(SGV2_GRAPH):
         text = sysfs.read(SGV2_GRAPH)
