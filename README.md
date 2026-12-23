@@ -245,7 +245,7 @@ It reads only. It prints a PASS/FAIL table and writes `~/aurora-dj-check-<time>.
 - C, Touch ID: password first after a restart (`require_password_after_boot`), aurora-touchid-boot, the rearm socket, the SEP units and fprintd.
 - D, Wi-Fi, AWDL and Wake-on-LAN packages and state, for information.
 - E, `aurora-speaker-upgrade --check` when the tool is installed (collects and self-checks, never switches).
-- Last, an optional listening step: a 16 s test tone through the normal output, played only after you answer `y`. It is not offered while the speaker protection has a warning or a failure. `--no-listen` skips it.
+- Last, an optional listening step: a 16 s test tone through the normal output, played only after you answer `y`. It is offered only while one daemon protects the speakers. `speakersafetyd` or speakerguardd 0.1 alone counts too, although the table warns that it is not v2. `--no-listen` skips it.
 
 Exit code 0 when everything passed, 1 otherwise.
 

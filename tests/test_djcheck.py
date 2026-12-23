@@ -122,10 +122,11 @@ class Listening(unittest.TestCase):
         self.assertEqual(self.listen(self.V2, answer="n")[:2], (0, 1))
         legacy = dict(self.V2, v2="inactive", v2_graph=None)
         self.assertEqual(self.listen(dict(legacy, speakersafetyd="active"))[:2], (3, 1))
-        self.assertEqual(self.listen(dict(legacy, service="active", armed=1, hottest_coil_C=50.0))[:2], (3, 1))
+        self.assertEqual(self.listen(dict(legacy, service="active", armed=1, hottest_coil_C=50.0, state_age_s=0.4))[:2], (3, 1))
         for bad in (dict(speakersafetyd="active"), dict(service="active"), dict(k114="active"), dict(speakersafetyd="activating"),
                     dict(v2="failed"), dict(v2="activating"), dict(v2="inactive"), dict(v2=None), dict(v2_graph="fail"),
                     dict(v2_graph=None), dict(v2_steps={"selfcheck": "failed"}), dict(legacy, service="active"),
+                    dict(legacy, service="active", armed=1, hottest_coil_C=50.0, state_age_s=60),
                     dict(v2="inactive", has_speaker=False)):
             with self.subTest(bad=bad):
                 sg = dict(self.V2, **bad)

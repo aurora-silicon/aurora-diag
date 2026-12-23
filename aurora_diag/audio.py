@@ -23,8 +23,8 @@ DAEMONS = {"speakerguardd-v2": ("v2", "speakerguardd v2"), "speakersafetyd": ("s
 # speakerguardd-v2 requires these units. When one of them fails, systemd drops
 # that start of v2, and v2 itself only reads "inactive".
 V2_STEPS = ("provision", "selfcheck", "switchtest")
-# speakerguardd 0.1 rewrites this file while it runs and leaves it there when it
-# stops: "name value" lines, a "# speaker name ..." line with the fields of the
+# speakerguardd 0.1 rewrites this file twice a second from the moment it has the
+# card, also when nothing plays, and leaves it there when it stops: "name value" lines, a "# speaker name ..." line with the fields of the
 # model, then one "speaker" line for each speaker.
 SG_STATE = "/run/speakerguardd/state"
 # speakerguardd v2 publishes the graph it installed (key=value lines) and one
@@ -112,7 +112,8 @@ def speaker_protection():
         rd("speaker.%s.service" % d, "service", state or "unknown", label=start)
     for step in V2_STEPS:
         state, start = units.get("speakerguardd-v2-" + step, (None, "not installed"))
-        if start != "not installed":
+        # A failed one still counts after its file is gone, as long as v2 is there.
+        if start != "not installed" or state == "failed" and units.get("speakerguardd-v2") != ("inactive", "not installed"):
             rd("speaker.speakerguardd-v2.%s" % step, step, state)
 
     if sysfs.exists(SGV2_GRAPH):
@@ -134,7 +135,9 @@ def speaker_protection():
             if k in ("links", "carrier", "amps", "wiring"):
                 rd("speaker.speakerguardd-v2.session.%s.%s" % (uid, k), k, v, path=path)
 
-    if sysfs.exists(SG_STATE):
+    age = sysfs.age(SG_STATE)
+    if age is not None:
+        rd("speaker.speakerguardd.age", "age", round(age, 1), "s", path=SG_STATE)
         text = sysfs.read(SG_STATE)
         if text is None:
             rd("speaker.speakerguardd.state", "state", "unreadable (needs root)", path=SG_STATE)
@@ -142,7 +145,7 @@ def speaker_protection():
         for f in map(str.split, (text or "").splitlines()):
             if f[:2] == ["#", "speaker"]:
                 fields = f[3:]
-            elif len(f) == 2:
+            elif len(f) == 2 and f[0] not in ("age", "service", "state"):  # those are the tool's own
                 rd("speaker.speakerguardd.%s" % f[0], f[0], _number(f[1]), path=SG_STATE)
             elif f[:1] == ["speaker"] and len(f) == len(fields) + 2:
                 for k, v in zip(fields, f[2:]):

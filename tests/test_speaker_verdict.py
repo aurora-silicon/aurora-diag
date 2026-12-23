@@ -31,6 +31,7 @@ MASKED = unit(load="masked", file_state="masked")
 OFF = unit(wanted="", file_state="disabled")
 SKIPPED = unit(result="exec-condition")
 STEP = unit(wanted="", file_state="static")
+GONE = unit("failed", load="not-found", wanted="", file_state="")  # failed, then its package was removed
 RUNS, FAILED, STARTS, STOPS = unit("active"), unit("failed", result="exit-code"), unit("activating"), unit("deactivating")
 
 
@@ -63,6 +64,8 @@ TABLE = [
     ("speakersafetyd beside a failed self-check", units(unit(), RUNS, selfcheck=FAILED), None, "warn",
      ["speakersafetyd active", "speakerguardd-v2-selfcheck failed"]),
     ("v2 beside a failed self-check", units(RUNS, selfcheck=FAILED), "pass", "warn", ["v2 active", "speakerguardd-v2-selfcheck failed"]),
+    ("v2 beside a self-check that was removed", units(RUNS, selfcheck=GONE), "pass", "warn", ["v2 active", "speakerguardd-v2-selfcheck failed"]),
+    ("speakersafetyd after v2 was removed", units(ABSENT, RUNS, selfcheck=GONE), None, "ok", ["speakersafetyd active"]),
     ("v2 and speakersafetyd", units(RUNS, RUNS), "pass", "fail", ["v2 active", "speakersafetyd active", "only one"]),
     ("v2 and 0.1", units(RUNS, old=RUNS), "pass", "fail", ["v2 active", "0.1 active", "only one"]),
     ("v2 starts or restarts", units(STARTS), None, "warn", ["v2 activating"]),
@@ -101,7 +104,10 @@ class SpeakerVerdict(Base):
         build(self.root)
         w(self.root, "/proc/asound/card0/id", "AppleJ316\n")
         w(self.root, "/proc/asound/pcm", "00-00: Speakers : Apple Speakers : playback 1\n")
-        for p in (mock.patch("shutil.which", side_effect=lambda c, *a, **k: "/usr/bin/" + c),
+        self.age = 0.4  # of 0.1's state file, whatever the clock of this machine does
+        clock = mock.Mock(time=lambda: os.stat(sysfs.root(audio.SG_STATE)).st_mtime + self.age)
+        for p in (mock.patch.object(sysfs, "time", clock),
+                  mock.patch("shutil.which", side_effect=lambda c, *a, **k: "/usr/bin/" + c),
                   mock.patch("subprocess.run", side_effect=self.run_command),
                   mock.patch.object(sections, "_desktop_user", lambda: None)):
             p.start()
@@ -144,7 +150,7 @@ class SpeakerVerdict(Base):
         self.assertTrue(text.endswith(" (read only, nothing plays)"), text)
         text = text.removesuffix(" (read only, nothing plays)")
         writer = any(self.units.get(d, {}).get("ActiveState") == "active" for d in ("speakerguardd", "speakerguardd-k114"))
-        self.assertEqual("live" in text, writer and bool(sysfs.read(audio.SG_STATE)), text)
+        self.assertEqual("live" in text, writer and bool(sysfs.read(audio.SG_STATE)) and self.age == 0.4, text)
         yield "demo list", level, text.removesuffix("; live model readable")
 
     def assert_views(self, name, level, words):
@@ -243,8 +249,30 @@ class SpeakerVerdict(Base):
             self.assert_views(name + ", not root", "ok", [name + " active, state unreadable (needs root)"])
             os.rmdir(path)
             w(self.root, audio.SG_STATE, "")
+        os.unlink(path)
         self.set_state(units(ABSENT, RUNS))
         self.assert_views("speakersafetyd writes none", "ok", ["speakersafetyd active"])
+
+    def test_a_daemon_that_no_longer_writes_is_not_ok(self):
+        """The file stays after a restart, while 0.1 waits for the card, and when 0.1 hangs or cannot write."""
+        path = sysfs.root(audio.SG_STATE)
+        for name, state in (("speakerguardd 0.1", units(old=RUNS)), ("speakerguardd-k114", units(k114=RUNS))):
+            self.set_state(state)
+            self.assertIsNone(djcheck.tone_refusal())
+            for self.age, text in ((5.1, "state 5 s old"), (3000, "state 3000 s old"), (-60, "state -60 s old")):
+                self.assert_views("%s, %s" % (name, text), "warn", [name + " active, " + text])
+                self.assertTrue(djcheck.tone_refusal())
+                self.assertIsNone(sections.audio_section()["spark"])
+            self.age = 0.4
+        # A dashboard capture made with an older version has no age.
+        old = {"v2": "inactive", "speakersafetyd": "inactive", "k114": "inactive", "service": "active", "hottest_coil_C": 51.0}
+        self.assertEqual(services.speaker_verdict(old), ("warn", "speakerguardd 0.1 active, state not reported"))
+        # Without root, only the age can be seen.
+        os.unlink(path)
+        os.makedirs(path)
+        self.assert_views("not root", "ok", ["state unreadable (needs root)"])
+        self.age = 3000
+        self.assert_views("not root, old", "warn", ["state 3000 s old"])
 
     def test_a_model_that_nobody_writes_is_not_live(self):
         """0.1 leaves its state file behind when it stops or crashes."""
@@ -273,12 +301,12 @@ class SpeakerVerdict(Base):
         """Not only the ones a Mac has shown."""
         states = ("active", "reloading", "inactive", "failed", "activating", "deactivating", None)
         names = dict(audio.DAEMONS.values())
-        claimed = 0
+        claimed, good = 0, set()
         for combo in itertools.product(states, repeat=len(names)):
             by = dict(zip(names, combo))
             for start, graph, speaker, step in itertools.product(("enabled", "disabled", "not installed", None), ("pass", "fail", None),
                                                                  (True, False), ("inactive", "failed")):
-                sg = dict(by, start=dict.fromkeys(names, start), v2_graph=graph, has_speaker=speaker, armed=1, hottest_coil_C=51.0,
+                sg = dict(by, start=dict.fromkeys(names, start), v2_graph=graph, has_speaker=speaker, armed=1, hottest_coil_C=51.0, state_age_s=0.4,
                           v2_steps={"provision": "inactive", "selfcheck": step})
                 level, text = services.speaker_verdict(sg)
                 # Nothing that runs, starts, stops or failed is left out, and the limit is never claimed beside it.
@@ -292,6 +320,7 @@ class SpeakerVerdict(Base):
                 self.assertEqual(level == "off", stopped and not speaker and not broken, sg)
                 claimed += LIMIT in text
                 if level == "ok":
+                    good.update(k for k in by if by[k] == "active")
                     self.assertEqual(combo.count("active"), 1, sg)
                     self.assertLessEqual(set(combo), {"active", "inactive", "failed"} if by["v2"] == "active" else
                                          {"active", "inactive"}, sg)
@@ -299,6 +328,7 @@ class SpeakerVerdict(Base):
                 if combo.count("active") > 1 or (broken or "failed" in combo) and "active" not in combo:
                     self.assertEqual(level, "fail", sg)
         self.assertTrue(claimed)
+        self.assertEqual(good, set(names))
 
     def test_systemctl_that_fails_leaves_the_state_unknown(self):
         self.set_state(units(unit()))

@@ -157,11 +157,14 @@ class DisplayHardeningTests(HardeningTestBase):
 class AudioHardeningTests(HardeningTestBase):
     def test_speakerguardd_state_that_is_malformed(self):
         _write(self.root, "/run/speakerguardd/state",
-               "speakerguardd-state 3\narmed\narmed 1\n\nspeaker before 1.0\n# speaker name t_coil_C reduction_dB\n"
+               "speakerguardd-state 3\narmed\narmed 1\nservice active\nstate x\nage 99\n\nspeaker before 1.0\n# speaker name t_coil_C reduction_dB\n"
                "speaker left nan -inf\nspeaker right 32.5 0.000\nspeaker huge " + "9" * 400 + " 0\nspeaker short 1.0\nspeaker\n# end of")
         with mock.patch.object(audio, "_daemon_units", return_value={}):
             rs = audio.speaker_protection()
         by = {r["id"].replace("speaker.speakerguardd.", ""): r["value"] for r in rs if r["path"] == audio.SG_STATE}
+        # Nothing in the file can stand in for what the tool found out itself.
+        self.assertEqual(len({r["id"] for r in rs}), len(rs))
+        self.assertLess(by.pop("age"), 60)
         self.assertEqual(by, {"speakerguardd-state": 3, "armed": 1, "speaker.left.t_coil_C": "nan",
                               "speaker.left.reduction_dB": "-inf", "speaker.right.t_coil_C": 32.5,
                               "speaker.right.reduction_dB": 0.0, "speaker.huge.t_coil_C": "9" * 400,

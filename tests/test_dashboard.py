@@ -76,7 +76,7 @@ class TestDashboardScroll(unittest.IsolatedAsyncioTestCase):
         stopped = {"v2": "inactive", "speakersafetyd": "inactive", "service": "inactive", "k114": "inactive"}
         app = Dash(capture=capture())
         async with app.run_test(size=(140, 20)) as pilot:
-            for change, color in (({"service": "active", "hottest_coil_C": 51.0}, "green"), ({"service": "active"}, "orange"),
+            for change, color in (({"service": "active", "hottest_coil_C": 51.0, "state_age_s": 0.4}, "green"), ({"service": "active"}, "orange"),
                                   ({"service": "failed"}, "red"),
                                   ({"v2": "active", "v2_graph": "fail"}, "orange"), ({"v2": "active", "service": "active"}, "red"),
                                   ({"start": {"v2": "disabled"}}, "orange"), (dict.fromkeys(stopped), "orange")):
