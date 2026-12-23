@@ -54,6 +54,11 @@ def fmt(v, unit=None, width=70, precision=None):
     return s + ((" " + unit) if unit else "")
 
 
+def same(a, b):
+    """Whether two cells look alike. Rich compares two texts without their style."""
+    return a == b and getattr(a, "style", None) == getattr(b, "style", None)
+
+
 def fill(t, rows):
     """Refresh a table without moving the view.
 
@@ -67,7 +72,7 @@ def fill(t, rows):
         for y, r in enumerate(rows):
             for x, v in enumerate(r):
                 c = Coordinate(y, x)
-                if t.get_cell_at(c) != v:
+                if not same(t.get_cell_at(c), v):
                     t.update_cell_at(c, v)
         return
     sx, sy, row = t.scroll_x, t.scroll_y, t.cursor_row
@@ -82,7 +87,7 @@ def fill(t, rows):
         else:
             for x, v in enumerate(r):
                 c = Coordinate(y, x)
-                if t.get_cell_at(c) != v:
+                if not same(t.get_cell_at(c), v):
                     t.update_cell_at(c, v)
     if rows:
         try:

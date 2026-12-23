@@ -62,6 +62,16 @@ class TestDashboardScroll(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause(0.05)
                 self.assertEqual((t.scroll_y, t.cursor_row, t.row_count), before, tab)
 
+    async def test_refresh_changes_the_colour_of_a_cell(self):
+        app = Dash(capture=capture())
+        async with app.run_test(size=(140, 20)) as pilot:
+            for files, color in (([], "orange"), (["state"], "green"), ([], "orange")):
+                app.apply_slow(dict(app.data["slow"], services={"touchid": {"sep_state_files": files}}))
+                await pilot.pause(0.05)
+                t = app.query_one("#t-services", DataTable)
+                chip = next(r[0] for r in map(t.get_row_at, range(t.row_count)) if r[1] == "SEP host state files")
+                self.assertIn(color, str(chip.style))
+
     async def test_device_added_preserves_view_and_old_capture_works(self):
         app = Dash(capture=capture())
         async with app.run_test(size=(140, 20)) as pilot:
