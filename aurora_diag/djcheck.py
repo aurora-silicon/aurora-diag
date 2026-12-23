@@ -40,6 +40,7 @@ ORDER = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3, SKIP: 4}
 MIN_KERNEL_RELEASE = 27  # kernel-aurora / linux-aurora 7.3.0-27: MCA buffer bound again
 LEGACY = ("speakersafetyd.service", "speakerguardd.service")
 V2 = "speakerguardd-v2.service"
+GATES = ("/usr/libexec/speakerguardd-v2/speakerguardd-gate", "/usr/lib/speakerguardd-v2/speakerguardd-gate")  # Fedora, Arch
 DAEMON_ERRORS = re.compile(r"panick|Panic!|hw_params|Out of memory|ENOMEM|Invalid sample rate|EPERM|"
                            r"Operation not permitted", re.I)
 BOOTS = 8                 # earlier boots whose speaker journals go into the report
@@ -93,6 +94,13 @@ def unit_show(unit, *props):
 def unit_state(unit):
     s = unit_show(unit, "LoadState", "ActiveState", "SubState", "UnitFileState", "NRestarts", "Result")
     return s
+
+
+def gate_path():
+    """speakerguardd-gate as the unit names it, or where the packages put it: a
+    masked unit names nothing. None when it is not there."""
+    m = re.search(r"path=(\S+/speakerguardd-gate) ", unit_show(V2, "ExecCondition").get("ExecCondition", ""))
+    return next((p for p in ((m[1],) if m else ()) + GATES if os.access(p, os.X_OK)), None)
 
 
 # -- redaction: shared with `report` (privacy.py) -------------------------------
@@ -437,12 +445,12 @@ class Check:
             self.row(g, "tuning bundle", INFO, "none installed (no /lib/firmware/vendor/apple/audio-tuning)")
         v2 = [p for p in ("speakerguardd-v2", "speakerguardd-v2-selinux", "aurora-speaker-upgrade") if self.pk.version(p)]
         self.row(g, "v2 packages", INFO, ", ".join("%s %s" % (p, self.pk.version(p)) for p in v2) or "none installed")
-        gate = "/usr/libexec/speakerguardd-v2/speakerguardd-gate"
-        if os.access(gate, os.X_OK):
+        gate = gate_path()
+        if gate:
             rc, o = run([gate, "explain", "--wait", "5"], 60)
             self.row(g, "speakerguardd-gate", INFO, o.strip().splitlines()[-1] if o.strip() else "rc %d" % rc)
         else:
-            self.row(g, "speakerguardd-gate", INFO, "not installed")
+            self.row(g, "speakerguardd-gate", INFO, "not found")
         self.state_dirs(g)
         self.pipewire(g)
         self.journals(g)

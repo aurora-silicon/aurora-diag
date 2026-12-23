@@ -14,6 +14,7 @@ import tarfile
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -222,6 +223,59 @@ class OneLiner(unittest.TestCase):
         lines = self.ran()
         self.assertRegex(lines[0], r"^wget root=0 https://codeload\.github\.com/aurora-silicon/aurora-diag/tar\.gz/[0-9a-f]{40}$")
         self.assertEqual(lines[1:5], ["sha256sum root=0", "sudo", "sha256sum root=1", "tar root=1"])
+
+
+REAL_GATES = djcheck.GATES
+
+
+class GatePath(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.gates = []
+        for name in ("unit", "package"):
+            gate = os.path.join(d.name, name, "speakerguardd-gate")
+            os.mkdir(os.path.dirname(gate))
+            with open(gate, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(gate, 0o755)
+            self.gates.append(gate)
+        p = unittest.mock.patch.object(djcheck, "GATES", (os.path.join(d.name, "nowhere"), self.gates[1]))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def gate(self, path):
+        """gate_path() when the unit's ExecCondition= names path (None: a masked or absent unit)."""
+        show = "ExecCondition=" + ("{ path=%s ; argv[]=%s v2 ; ignore_errors=no ; pid=0 }" % (path, path) if path else "")
+        with unittest.mock.patch.object(djcheck, "out", return_value=show):
+            return djcheck.gate_path()
+
+    def test_the_unit_names_the_gate(self):
+        self.assertEqual(self.gate(self.gates[0]), self.gates[0])
+
+    def test_a_masked_unit_names_none(self):
+        self.assertEqual(self.gate(None), self.gates[1])
+        os.unlink(self.gates[1])
+        self.assertIsNone(self.gate(None))
+
+    def test_a_masked_unit_on_each_distribution(self):
+        for path in ("/usr/libexec/speakerguardd-v2/speakerguardd-gate", "/usr/lib/speakerguardd-v2/speakerguardd-gate"):
+            with unittest.mock.patch.object(djcheck, "GATES", REAL_GATES), \
+                 unittest.mock.patch.object(djcheck.os, "access", lambda p, mode: p == path):
+                self.assertEqual(self.gate(None), path)
+
+    def test_speaker_info_asks_that_gate(self):
+        c = djcheck.Check(None, lambda s: s, "rpm")
+        c.pk = unittest.mock.Mock()
+        c.pk.version.return_value = None
+        c.state_dirs = c.pipewire = c.journals = lambda g: None
+        for gate, want in ((self.gates[0], "v2 may run"), (None, "not found")):
+            with unittest.mock.patch.object(djcheck, "gate_path", return_value=gate), \
+                 unittest.mock.patch.object(djcheck, "adt_audio", return_value=(None, "no ADT")), \
+                 unittest.mock.patch.object(djcheck, "run", return_value=(0, "v2 may run\n")) as run:
+                c.speaker_info()
+            self.assertEqual([call.args[0][:2] for call in run.call_args_list], [[gate, "explain"]] if gate else [])
+            self.assertEqual([r["detail"] for r in c.rows if r["check"] == "speakerguardd-gate"][-1], want)
 
 
 class SpeakerOwnerVerdict(unittest.TestCase):
