@@ -192,6 +192,9 @@ class SpeakerVerdict(Base):
                 self.assertEqual(got, djcheck.WARN if legacy else want, text)
                 self.assertEqual("legacy" in text, legacy, text)
                 self.assertIn(services.speaker_verdict(services.speakerguardd())[1], text)
+                # The listening step plays a real tone.
+                plays = level == "ok" and (runs != ["speakerguardd-v2"] or graph == "pass")
+                self.assertEqual(djcheck.tone_refusal() is None, plays, text)
 
     def test_no_speaker_is_nothing_to_protect(self):
         w(self.root, "/proc/asound/pcm", "00-01: Jack : Headphone Jack : playback 1\n")
@@ -232,6 +235,7 @@ class SpeakerVerdict(Base):
             self.set_state(state)
             os.unlink(path)
             self.assert_views(name + ", no file", "warn", [name + " active, state not reported"])
+            self.assertTrue(djcheck.tone_refusal())
             w(self.root, audio.SG_STATE, "")
             self.assert_views(name + ", empty file", "warn", [name + " active, state not reported"])
             os.unlink(path)

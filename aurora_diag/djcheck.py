@@ -7,9 +7,9 @@ PASS/FAIL table and writes a redacted report the user can post.
 Everything here only reads. It changes no setting, starts or stops no unit
 and writes only the report files (in the invoking user's home, or --out).
 The one exception is the optional listening step at the very end: it plays
-a short test tone through the normal PipeWire output, and only after the
-user answers y at the prompt. It never touches the speaker protection or
-the volume.
+a short test tone through the normal PipeWire output, and only while a
+daemon protects the speakers and after the user answers y at the prompt. It
+never touches the speaker protection or the volume.
 
 Works on Fedora, Arch Linux ARM and NixOS (systemd, journalctl and either
 rpm, pacman or nix-store). Run it as root (sudo): the kernel log, the ADT
@@ -786,6 +786,14 @@ def ask(prompt, tty):
     return line.strip()
 
 
+def tone_refusal():
+    """Why the test tone must not play now, or None. It may only while one
+    daemon is known to hold the speakers, and v2 only with a passing graph."""
+    sg = services.speakerguardd()
+    level, why = services.speaker_verdict(sg)
+    return None if level == "ok" and (sg["v2"] != "active" or sg["v2_graph"] == "pass") else why
+
+
 def listening(chk, tty):
     g = "Listening (manual)"
     if tty is None:
@@ -794,6 +802,15 @@ def listening(chk, tty):
     u = chk.user
     if not u or not u["session"]:
         chk.row(g, "listening step", SKIP, "no desktop PipeWire session")
+        return
+
+    def refused():
+        why = tone_refusal()
+        if why:
+            tty.write("\nNo listening test, nothing is played: %s\n" % why)
+            chk.row(g, "listening step", SKIP, "nothing played: " + why)
+        return why
+    if refused():
         return
     tty.write("\n=== The one manual step: listen for buzz or crackle ===\n"
               "This plays a 16 s test tone (1 kHz, 200 Hz, then a sweep) through your normal output, three times.\n"
@@ -809,6 +826,8 @@ def listening(chk, tty):
     if a.lower() not in ("y", "yes"):
         chk.row(g, "listening step", SKIP, "skipped by the user")
         return
+    if refused():  # the answer can come minutes later
+        return
     d = tempfile.mkdtemp(prefix="dj-check-tone-")
     os.chmod(d, 0o755)
     f = os.path.join(d, "tone.wav")
@@ -822,6 +841,10 @@ def listening(chk, tty):
     t = threading.Thread(target=watch, daemon=True)
     t.start()
     for i in range(3):
+        why = tone_refusal() if i else None
+        if why:
+            chk.row(g, "test tone", WARN, "stopped after %d of 3: %s" % (i, why))
+            break
         rc, o = run(["pw-play", f], 40, user=u)
         if rc != 0:
             chk.row(g, "test tone", WARN, "pw-play failed: %s" % o.strip()[-200:])

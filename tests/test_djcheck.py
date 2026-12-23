@@ -20,7 +20,7 @@ import wave
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from aurora_diag import audio, djcheck  # noqa: E402
+from aurora_diag import audio, djcheck, services  # noqa: E402
 
 
 def adt_node(props, children=()):
@@ -97,6 +97,48 @@ class Tone(unittest.TestCase):
                 data = w.readframes(w.getnframes())
             peak = max(abs(v) for v in struct.unpack("<%dh" % (len(data) // 2), data))
             self.assertLessEqual(peak, int(32767 * 0.25) + 1)
+
+
+class Listening(unittest.TestCase):
+    """The one step that makes a sound. No command runs here: `run` only takes notes."""
+
+    V2 = {"v2": "active", "speakersafetyd": "inactive", "service": "inactive", "k114": "inactive", "v2_graph": "pass"}
+
+    def listen(self, *states, answer="y"):
+        """The step while the daemons go through these states; the last one stays. Returns (tones played, prompts, rows)."""
+        chk = djcheck.Check({"name": "someone", "uid": 1000, "session": True}, lambda s: s, "arch")
+        states, ran, tty = list(states), [], unittest.mock.Mock()
+        tty.readline.return_value = answer + "\n"
+        with unittest.mock.patch.object(services, "speakerguardd", side_effect=lambda: states.pop(0) if states[1:] else states[0]), \
+             unittest.mock.patch.object(djcheck, "run", side_effect=lambda cmd, *a, **k: (ran.append(cmd[0]), (0, ""))[1]), \
+             unittest.mock.patch.object(djcheck, "tone_file", lambda p: open(p, "w").close()):
+            djcheck.listening(chk, tty)
+        self.assertLessEqual(set(ran), {"pw-play", "pw-top", "journalctl"})
+        said = "".join(c.args[0] for c in tty.write.call_args_list)
+        return ran.count("pw-play"), said.count("Play the test tone now?"), {r["check"]: (r["status"], r["detail"]) for r in chk.rows}
+
+    def test_plays_only_while_a_daemon_protects_the_speakers(self):
+        self.assertEqual(self.listen(self.V2)[:2], (3, 1))
+        self.assertEqual(self.listen(self.V2, answer="n")[:2], (0, 1))
+        legacy = dict(self.V2, v2="inactive", v2_graph=None)
+        self.assertEqual(self.listen(dict(legacy, speakersafetyd="active"))[:2], (3, 1))
+        self.assertEqual(self.listen(dict(legacy, service="active", armed=1, hottest_coil_C=50.0))[:2], (3, 1))
+        for bad in (dict(speakersafetyd="active"), dict(service="active"), dict(k114="active"), dict(speakersafetyd="activating"),
+                    dict(v2="failed"), dict(v2="activating"), dict(v2="inactive"), dict(v2=None), dict(v2_graph="fail"),
+                    dict(v2_graph=None), dict(v2_steps={"selfcheck": "failed"}), dict(legacy, service="active"),
+                    dict(v2="inactive", has_speaker=False)):
+            with self.subTest(bad=bad):
+                sg = dict(self.V2, **bad)
+                played, asked, rows = self.listen(sg)
+                self.assertEqual((played, asked), (0, 0))
+                self.assertEqual(rows, {"listening step": (djcheck.SKIP, "nothing played: " + services.speaker_verdict(sg)[1])})
+
+    def test_a_daemon_that_fails_in_the_meantime_stops_it(self):
+        dead = dict(self.V2, v2="failed")
+        played, asked, rows = self.listen(self.V2, dead)
+        self.assertEqual((played, asked, list(rows)), (0, 1, ["listening step"]))
+        played, _, rows = self.listen(self.V2, self.V2, dead)
+        self.assertEqual((played, rows["test tone"]), (1, (djcheck.WARN, "stopped after 1 of 3: speakerguardd v2 failed")))
 
 
 class Report(unittest.TestCase):
