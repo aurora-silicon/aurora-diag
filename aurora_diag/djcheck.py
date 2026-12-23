@@ -38,6 +38,7 @@ from . import __version__, privacy
 PASS, FAIL, WARN, INFO, SKIP = "PASS", "FAIL", "WARN", "INFO", "SKIP"
 ORDER = {FAIL: 0, WARN: 1, PASS: 2, INFO: 3, SKIP: 4}
 MIN_KERNEL_RELEASE = 27  # kernel-aurora / linux-aurora 7.3.0-27: MCA buffer bound again
+MIN_LINUX_AURORA = "7.3.0.aurora1-%d" % MIN_KERNEL_RELEASE  # the same build, as pacman names it
 LEGACY = ("speakersafetyd.service", "speakerguardd.service")
 V2 = "speakerguardd-v2.service"
 DAEMON_ERRORS = re.compile(r"panick|Panic!|hw_params|Out of memory|ENOMEM|Invalid sample rate|EPERM|"
@@ -114,6 +115,11 @@ def distro():
     kind = "nixos" if "nixos" in ids else "arch" if "arch" in ids or "archarm" in ids else \
         "fedora" if "fedora" in ids or shutil.which("rpm") else "unknown"
     return kind, osr.get("PRETTY_NAME") or osr.get("NAME") or "?"
+
+
+def version_key(v):
+    """The numbers in a package version, in order, to compare two of them."""
+    return [int(n) for n in re.findall(r"\d+", v)]
 
 
 class Packages:
@@ -262,20 +268,19 @@ class Check:
             if newest:
                 self.row(g, "kernel-aurora installed", INFO, newest)
         elif self.kind == "arch":
+            label = "linux-aurora >= %s" % MIN_LINUX_AURORA
             v = self.pk.version("linux-aurora")
-            m = re.search(r"-(\d+)(?:\.\d+)?$", v or "")
             owner = out(["pacman", "-Qoq", "/usr/lib/modules/%s" % rel])
-            if not v or not m:
-                self.row(g, "linux-aurora >= -%d" % MIN_KERNEL_RELEASE, WARN, "linux-aurora not installed, running %s" % rel)
+            if not v:
+                self.row(g, label, WARN, "linux-aurora not installed, running %s" % rel)
             elif owner.splitlines()[:1] != ["linux-aurora"]:
-                self.row(g, "linux-aurora >= -%d" % MIN_KERNEL_RELEASE, WARN,
-                         "running %s is not from linux-aurora (%s)" % (rel, owner or "no owner"))
+                self.row(g, label, WARN, "running %s is not from linux-aurora (%s)" % (rel, owner or "no owner"))
             else:
-                n = int(m.group(1))
                 it = self.pk.install_time("linux-aurora")
                 pending = it and bt and it > bt
-                st = FAIL if n < MIN_KERNEL_RELEASE else WARN if pending else PASS
-                self.row(g, "linux-aurora >= -%d" % MIN_KERNEL_RELEASE, st,
+                # Not the release alone: Omarchy numbers its own builds 7.3.0.aurora18-2.
+                st = FAIL if version_key(v) < version_key(MIN_LINUX_AURORA) else WARN if pending else PASS
+                self.row(g, label, st,
                          "linux-aurora %s, running %s" % (v, rel) + (": installed after this boot, reboot" if pending else ""))
         elif self.kind == "nixos":
             booted = os.path.realpath("/run/booted-system/kernel")
