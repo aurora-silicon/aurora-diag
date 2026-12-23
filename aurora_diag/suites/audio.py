@@ -132,10 +132,10 @@ def run(machine, options):
             "--audible refused without --owner-allow-audible (no sound played)",
             cell="speakers",
         ))
-    elif sg.get("speakersafetyd") == "active" or sg.get("v2") != "active" or sg.get("v2_graph") != "pass":
+    elif cells["speakers"]["status"] != "pass" or sg.get("v2") != "active" or sg.get("v2_graph") != "pass":
         checks.append(suite.row(
             "audio.playback", "fail",
-            "audible playback refused: requires active speakerguardd-v2 with a passing graph and no active speakersafetyd",
+            "audible playback refused: requires active speakerguardd-v2 with a passing graph, and no warning about the speakers",
             cell="speakers",
         ))
     else:

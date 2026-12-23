@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Fixture tests for `aurora-diag suite audio`."""
 
+import itertools
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest import mock
 
 from aurora_diag import privacy, services, suite, sysfs
 from aurora_diag.machine import Machine
+from aurora_diag.suites import audio as audio_suite
 
 
 # What services.speakerguardd() says when the gate skipped v2 and nothing else is installed.
@@ -104,6 +106,8 @@ class SuiteAudioTest(unittest.TestCase):
             (dict(v2="active", v2_graph=None), "fail", "partial"),
             (dict(v2="active", v2_graph="fail"), "fail", "partial"),
             (dict(v2="active", v2_graph="pass", speakersafetyd="active"), "fail", "broken"),
+            (dict(v2="active", v2_graph="pass", service="active"), "fail", "broken"),
+            (dict(v2="active", v2_graph="pass", k114="active"), "fail", "broken"),
             # v2 leaves its graph file behind when it stops, so "pass" alone proves nothing.
             (dict(v2_graph="pass"), "fail", "partial"),
             (dict(v2="activating", v2_graph="pass"), "fail", "partial"),
@@ -121,6 +125,35 @@ class SuiteAudioTest(unittest.TestCase):
                 self.assertEqual(by["audio.playback"]["level"], level)
                 self.assertEqual(doc["cells"]["speakers"]["hv_state"], state)
                 self.assertTrue(doc["cells"]["speakers"]["passive"])
+
+    def test_playback_is_only_allowed_when_the_verdict_is_ok(self):
+        """In every state: the check must not hand out a permission that the row above it warns about."""
+        states = ("active", "reloading", "inactive", "failed", "activating", "deactivating", None)
+        opts = {"audible": True, "owner_allow_audible": True}
+        allowed = 0
+        with mock.patch.object(audio_suite, "timed", lambda fn, t, *a: (fn(*a), None)), \
+             mock.patch.object(audio_suite.privacydemo, "find_mics", return_value={}), \
+             mock.patch.object(services, "speakerguardd") as guard:
+            for v2, safetyd, old, k114 in itertools.product(states, repeat=4):
+                for graph, step in itertools.product(("pass", "fail", "pending", None), ("inactive", "failed", "activating")):
+                    if v2 != "active" and (graph, step) != ("pass", "inactive"):
+                        continue  # the most permissive one is enough where v2 does not run
+                    sg = dict(STOPPED, v2=v2, speakersafetyd=safetyd, service=old, k114=k114, v2_graph=graph,
+                              v2_steps={"selfcheck": step})
+                    guard.return_value = sg
+                    rows = {c["name"]: c for c in audio_suite.run(Machine, opts)["checks"]}
+                    ok = rows["audio.playback"]["level"] == "skip"
+                    self.assertEqual(ok, v2 == "active" and graph == "pass" and rows["audio.speakerguardd_v2"]["level"] == "pass", sg)
+                    self.assertEqual(ok, v2 == "active" and graph == "pass" and step != "failed" and
+                                     {safetyd, old, k114} <= {"inactive", "failed"}, sg)
+                    allowed += ok
+        self.assertEqual(allowed, 16)
+
+    def test_no_playback_without_a_sound_card(self):
+        os.rename(os.path.join(self.root, "proc/asound"), os.path.join(self.root, "proc/asound.old"))
+        with mock.patch.object(services, "speakerguardd", return_value=dict(STOPPED, v2="active", v2_graph="pass")):
+            rows = {c["name"]: c for c in audio_suite.run(Machine(), {"audible": True, "owner_allow_audible": True})["checks"]}
+        self.assertEqual((rows["audio.speakerguardd_v2"]["level"], rows["audio.playback"]["level"]), ("pass", "fail"))
 
     def test_unit_re_matches_speakerguardd_v2(self):
         self.assertIsNotNone(services.UNIT_RE.match("speakerguardd-v2.service"))
