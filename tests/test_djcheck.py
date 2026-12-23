@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from unittest import mock
 import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -84,6 +85,20 @@ class Verdict(unittest.TestCase):
         self.assertEqual(djcheck.verdict([row("A speaker fix", "FAIL")]), "FAIL")
         self.assertEqual(djcheck.verdict([row("D Wi-Fi", "WARN")]), "WARN")
         self.assertEqual(djcheck.verdict([row("B speaker info", "FAIL")]), "PASS")
+
+
+class LinuxAurora(unittest.TestCase):
+    def test_compares_the_whole_version(self):
+        for version, result in (("7.3.0.aurora1-26", "FAIL"), ("7.3.0.aurora1-27", "PASS"),
+                                # Omarchy's own builds count up the aurora number.
+                                ("7.2.11.aurora16-1", "FAIL"), ("7.3.0.aurora18-2", "PASS"),
+                                ("7.4.0.aurora2-1", "PASS")):
+            pacman = {"-Q": "linux-aurora %s\n" % version, "-Qoq": "linux-aurora\nlinux-aurora-headers\n"}
+            c = djcheck.Check(None, str, "arch")
+            with self.subTest(version), \
+                 mock.patch.object(djcheck, "run", lambda cmd, *a, **kw: (0, pacman.get(cmd[1], ""))):
+                c.kernel()
+                self.assertEqual(djcheck.verdict(c.rows), result)
 
 
 class Tone(unittest.TestCase):
