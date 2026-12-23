@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Deterministic version of scrolltest.py, including ANE and vs macOS."""
+"""The dashboard on a made-up capture: refresh, scrolling, redaction."""
 
 import contextlib
 import copy
