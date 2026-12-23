@@ -104,11 +104,12 @@ def summary(readings, machine):
         out["backlight"] = bl[0]["value"]
     sg = [r for r in readings if r["cat"] == "speaker"]
     if sg:
-        coils = [r["value"] for r in sg if r["attr"] in ("t_coil_C", "ff_coil_C", "vi_coil_C") and isinstance(r["value"], float)]
+        coils = [r["value"] for r in sg if r["attr"] == "t_coil_C" and isinstance(r["value"], (int, float))]
         out["speaker_protection"] = {
             "speakerguardd_v2": by.get("speaker.speakerguardd-v2.service", {}).get("value"),
             "speakerguardd_v2_graph": by.get("speaker.speakerguardd-v2.graph.result", {}).get("value"),
             "speakerguardd": by.get("speaker.speakerguardd.service", {}).get("value"),
+            "speakerguardd_k114": by.get("speaker.speakerguardd-k114.service", {}).get("value"),
             "speakersafetyd": by.get("speaker.speakersafetyd.service", {}).get("value"),
             "armed": by.get("speaker.speakerguardd.armed", {}).get("value"),
             "hottest_coil_C": max(coils) if coils else None,

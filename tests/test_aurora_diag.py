@@ -99,11 +99,10 @@ def build(root, compat=b"apple,j316s\0apple,t6000\0apple,arm-platform\0", fans_p
     w(root, "/sys/kernel/debug/dri/0/asahi_stats", "asahi_stats_v1\nmessages count=0\n", 0o444)
     w(root, "/sys/kernel/debug/tracing/trace_pipe", "never read\n", 0o444)
     w(root, "/run/speakerguardd/state",
-      "speakerguardd-state 2\nboottime_ns 9\ncovered_ns 9\narmed 1\nreleased 0\n"
+      "speakerguardd-state 3\nboottime_ns 9\ncovered_ns 9\narmed 1\nreleased 0\n"
       "# speaker name t_coil_C t_magnet_C mean_1s_W mean_60s_W v_rms_V reduction_dB hard t_peak_C\n"
-      "speaker Left_Woofer 51.5 50.0 0.1 0.0 0.002 0.000 0 51.5\n"
-      "# unified name ff_coil_C ff_magnet_C vi_coil_C vi_magnet_C reduction_dB mean_1s_W mean_60s_W hard t_peak_C\n"
-      "unified Left_Woofer 52.0 50.0 50.5 50.0 0.0 0.0 0.0 0 52.0\nend\n", 0o600)
+      "speaker Left_Woofer 51.500000 50.000000 0.100000 0.000000 0.002000 0.000 0 51.500000\n"
+      "speaker Right_Woofer 52.250000 53.000000 0.100000 0.000000 0.002000 0.000 0 52.250000\nend\n", 0o600)
 
 
 class Base(unittest.TestCase):
@@ -154,7 +153,8 @@ class TestRead(Base):
         build(self.root)
         rs = {r["id"]: r for r in audio.speaker_protection()}
         self.assertEqual(rs["speaker.speakerguardd.speaker.Left_Woofer.t_coil_C"]["value"], 51.5)
-        self.assertEqual(rs["speaker.speakerguardd.unified.Left_Woofer.vi_coil_C"]["value"], 50.5)
+        self.assertEqual(rs["speaker.speakerguardd.speaker.Left_Woofer.t_coil_C"]["unit"], "C")
+        self.assertEqual(rs["speaker.speakerguardd.speaker.Right_Woofer.t_peak_C"]["value"], 52.25)
         self.assertEqual(rs["speaker.speakerguardd.armed"]["value"], 1)
         self.assertTrue(all(not r["writable"] for r in rs.values()))
 
