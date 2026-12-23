@@ -104,11 +104,12 @@ def summary(readings, machine):
         out["backlight"] = bl[0]["value"]
     sg = [r for r in readings if r["cat"] == "speaker"]
     if sg:
-        coils = [r["value"] for r in sg if r["attr"] in ("t_coil_C", "ff_coil_C", "vi_coil_C") and isinstance(r["value"], float)]
+        coils = [r["value"] for r in sg if r["attr"] == "t_coil_C" and isinstance(r["value"], (int, float))]
         out["speaker_protection"] = {
             "speakerguardd_v2": by.get("speaker.speakerguardd-v2.service", {}).get("value"),
             "speakerguardd_v2_graph": by.get("speaker.speakerguardd-v2.graph.result", {}).get("value"),
             "speakerguardd": by.get("speaker.speakerguardd.service", {}).get("value"),
+            "speakerguardd_k114": by.get("speaker.speakerguardd-k114.service", {}).get("value"),
             "speakersafetyd": by.get("speaker.speakersafetyd.service", {}).get("value"),
             "armed": by.get("speaker.speakerguardd.armed", {}).get("value"),
             "hottest_coil_C": max(coils) if coils else None,
@@ -239,7 +240,7 @@ def cmd_fan(args, m):
     if args.fan_cmd == "list" or args.fan_cmd is None:
         fl = fans.fans()
         name, t = fans.hottest()
-        d = {"fans": fl, "fan_control": fans.fan_control_param(), "hottest_die": [name, t],
+        d = {"fans": fl, "kernel_lease_s": fans.kernel_lease(), "hottest_die": [name, t],
              "guard": fans.guard_active(), "lease": fans.read_lease()}
         report(args, d)
     elif args.fan_cmd == "set":
@@ -273,10 +274,9 @@ def cmd_display(args, m):
                       "notch": display.notch_status(),
                       "backlight": display.brightness_path()})
     elif c == "notch":
-        if args.state == "status":
-            report(args, display.notch_status())
-        else:
-            report(args, display.set_notch(m, args.state == "on", args.allow_unknown))
+        if args.state != "status":
+            display.refuse_notch(args.state)
+        report(args, display.notch_status())
     elif c == "brightness":
         report(args, display.set_brightness(m, args.value, args.allow_unknown))
     elif c == "reprobe":
@@ -934,7 +934,7 @@ def parser():
     x = fs.add_parser("set")
     x.add_argument("fan", type=int)
     x.add_argument("rpm", type=int, help="0 hands the fan back to the SMC")
-    x.add_argument("--lease", type=int, default=fans.DEFAULT_LEASE, help="seconds before the guard hands the fan back (default 600)")
+    x.add_argument("--lease", type=int, default=fans.DEFAULT_LEASE, help="seconds before the guard hands the fan back (default 600; the kernel does it after macsmc_hwmon.fan_lease_s, 120 by default)")
     x.add_argument("--max-temp", type=float, default=fans.DEFAULT_MAX_TEMP, help="die temperature at which the guard hands every fan back (default 90, max 100)")
     x.add_argument("--hold", action="store_true")
     x = fs.add_parser("auto")
@@ -953,9 +953,10 @@ def parser():
     d = sub.add_parser("display", help="notch, brightness, connector reprobe, Mutter power save")
     ds = d.add_subparsers(dest="d_cmd")
     ds.add_parser("status")
-    x = ds.add_parser("notch")
-    x.add_argument("state", choices=["on", "off", "status"])
-    x.add_argument("--hold", action="store_true")
+    x = ds.add_parser("notch", help="whether the notch rows are in use, and how to change it")
+    # on, off and --hold are only parsed to name the command that replaced them.
+    x.add_argument("state", nargs="?", choices=["status", "on", "off"], default="status")
+    x.add_argument("--hold", action="store_true", help=argparse.SUPPRESS)
     x = ds.add_parser("brightness")
     x.add_argument("value", help="absolute or N%%")
     x.add_argument("--hold", action="store_true")
@@ -1044,7 +1045,7 @@ def parser():
     x.add_argument("--tab", help="comma list of tabs (overview,sensors,clocks,fans,gpu,ane,compare,subsys,services,coverage,log) "
                    "and drill-downs (show-cpu, show-health, show-audio, ...)")
     x.add_argument("--light", action="store_true", help="light theme")
-    x.add_argument("--no-redact", action="store_true", help="keep Wi-Fi names, MAC addresses and the host name (redacted by default)")
+    x.add_argument("--no-redact", action="store_true", help="keep Wi-Fi names, MAC addresses, login names and the host name (redacted by default)")
     x.add_argument("--png", action="store_true", help="also write PNGs (rsvg-convert, cairosvg, or qlmanage+sips on macOS)")
     x = sub.add_parser("tui", help="interactive dashboard for humans")
     x.add_argument("--snapshot", help="show a saved `list --json` capture instead of this machine (read only)")

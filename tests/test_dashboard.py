@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Deterministic version of scrolltest.py, including ANE and vs macOS."""
+"""The dashboard on a made-up capture: refresh, scrolling, redaction."""
 
 import contextlib
 import copy
@@ -19,7 +19,7 @@ try:
 except ImportError:
     Dash = None
 
-from aurora_diag import comparison
+from aurora_diag import comparison, services
 
 
 def capture():
@@ -61,6 +61,32 @@ class TestDashboardScroll(unittest.IsolatedAsyncioTestCase):
                     app.apply_fast(dict(readings=copy.deepcopy(app.data["readings"]), fans=[], hottest=[None, None]))
                     await pilot.pause(0.05)
                 self.assertEqual((t.scroll_y, t.cursor_row, t.row_count), before, tab)
+
+    async def test_refresh_changes_the_colour_of_a_cell(self):
+        app = Dash(capture=capture())
+        async with app.run_test(size=(140, 20)) as pilot:
+            for files, color in (([], "orange"), (["state"], "green"), ([], "orange")):
+                app.apply_slow(dict(app.data["slow"], services={"touchid": {"sep_state_files": files}}))
+                await pilot.pause(0.05)
+                t = app.query_one("#t-services", DataTable)
+                chip = next(r[0] for r in map(t.get_row_at, range(t.row_count)) if r[1] == "SEP host state files")
+                self.assertIn(color, str(chip.style))
+
+    async def test_services_tab_shows_the_speaker_verdict(self):
+        stopped = {"v2": "inactive", "speakersafetyd": "inactive", "service": "inactive", "k114": "inactive"}
+        app = Dash(capture=capture())
+        async with app.run_test(size=(140, 20)) as pilot:
+            for change, color in (({"service": "active", "hottest_coil_C": 51.0, "state_age_s": 0.4}, "green"), ({"service": "active"}, "orange"),
+                                  ({"service": "failed"}, "red"),
+                                  ({"v2": "active", "v2_graph": "fail"}, "orange"), ({"v2": "active", "service": "active"}, "red"),
+                                  ({"start": {"v2": "disabled"}}, "orange"), (dict.fromkeys(stopped), "orange")):
+                sg = dict(stopped, **change)
+                app.apply_slow(dict(app.data["slow"], services={"speakerguardd": sg}))
+                await pilot.pause(0.05)
+                t = app.query_one("#t-services", DataTable)
+                level, name, text = t.get_row_at(t.row_count - 1)
+                self.assertEqual((name, text), ("speaker protection", services.speaker_verdict(sg)[1]))
+                self.assertIn(color, str(level.style), sg)
 
     async def test_device_added_preserves_view_and_old_capture_works(self):
         app = Dash(capture=capture())
@@ -166,6 +192,42 @@ class TestRedact(unittest.TestCase):
         self.assertEqual(dashboard.redact({"host": "zeus", "log": log})["log"],
                          ['"<host> says hi"\n', '["<host>", 1]\n', "5\n", 'ost":"<host>","file":"<host>-7.3.json"}\n', None])
 
+    def test_login_names(self):
+        from aurora_diag import dashboard
+
+        def cap(user, host="<host>"):
+            return {"host": host, "kernel": "7.3.0-58.fc44.aurora.aarch64",
+                    "slow": {"services": {"user": [{"unit": "pipewire.service", "user": user}], "touchid": {"fprint_users": {user: 2}}},
+                             "demos": [{"what": "a window with a cube", "detail": "aurora-try is not installed for the desktop user"}]},
+                    "log": [json.dumps({"event": "start", "argv": ["tui", "--dump", "/home/%s/capture.json" % user]}, separators=(",", ":"))]}
+        # Also names that are a word in the tool's own texts, in the kernel release, a single letter, or the host's.
+        for user in ("alice", "user", "aurora", "a", "zeus"):
+            with self.subTest(user=user):
+                self.assertEqual(dashboard.redact(cap(user, "zeus")), cap("<user>"))
+
+    def test_login_names_in_other_text(self):
+        from aurora_diag import dashboard
+
+        def cap(user, host, ssid):
+            return {"host": host, "radio": {"title": "Wi-Fi wlan0", "rows": [["SSID", ssid]]},
+                    "audio": {"title": "Default output (PipeWire, %s)" % user}, "sep": ["enrolled prints", '{"%s": 2}' % user],
+                    "demos": [{"detail": "vkcube in %s's session" % user}],
+                    "log": [json.dumps(r, separators=(",", ":")) for r in (
+                        {"host": host, "event": "demo_start", "command": ["/usr/bin/vkcube"], "user": user},
+                        {"host": host, "event": "snapshot", "file": "/run/media/%s/%s-%s.json" % (user, user, host)})]}
+        for host, ssid in (("zeus", "MyLabNet"), ("alice-macbook", "alice-hotspot"), ("macbook-alice", "ali")):
+            with self.subTest(host=host, ssid=ssid):
+                self.assertEqual(dashboard.redact(cap("alice", host, ssid)), cap("<user>", "<host>", "<wifi>"))
+
+    def test_login_names_of_people_not_logged_in(self):
+        from aurora_diag import dashboard
+
+        def cap(a, b, c, prints):
+            return {"host": "<host>", "touchid": {"fprint_users": prints}, "sep": ["enrolled prints", '{"%s": 2, "%s": 1}' % (a, b)],
+                    "log": [json.dumps({"event": "report", "files": ["/home/%s/x.json" % c, "/tmp/%s.txt" % c]}, separators=(",", ":"))]}
+        self.assertEqual(dashboard.redact(cap("alice", "bob", "carol", {"alice": 2, "bob": 1})),
+                         cap("<user>", "<user>", "<user>", {"<user>": 2, "<user 2>": 1}))
+
     def test_long_ssid_in_the_radio_tile(self):
         from aurora_diag import dashboard, sections, sysfs
         link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: MyLabNet-5GHz-Upstairs\n\tsignal: -50 dBm\n"
@@ -178,18 +240,25 @@ class TestRedact(unittest.TestCase):
         self.assertNotIn("MyLabNet", json.dumps(r))
 
     @unittest.skipIf(Dash is None, "Textual is optional; install it to render screenshots")
-    def test_screenshot_shows_no_host_name(self):
+    def test_screenshot_shows_no_host_or_login_name(self):
         from aurora_diag import cli
-        cap = dict(capture(), host="labhost")
+        cap = dict(capture(), host="labhost", log=['{"event":"start","argv":["tui","--dump","/home/alice/capture.json"]}'])
         cap["machine"]["board"] = "apple,j616s"
+        cap["slow"]["services"] = {"user": [{"unit": "pipewire.service", "active": "active", "user": "alice"}],
+                                   "touchid": {"fprint_users": {"alice": 2}}}
+        text = ""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "capture.json")
             with open(path, "w") as f:
                 json.dump(cap, f)
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                cli.main(["--log", os.devnull, "screenshot", path, "-o", d, "--tab", "overview"])
-            svg = out.getvalue().strip()
-            with open(svg, encoding="utf-8") as f:
-                text = html.unescape(f.read()).replace("\xa0", " ")
-        self.assertEqual(re.findall(r"capture from (\S+)", text), ["<host>"])
-        self.assertEqual(os.path.basename(svg), "apple-j616s-overview.svg")
+                cli.main(["--log", os.devnull, "screenshot", path, "-o", d, "--tab", "services,log"])
+            svgs = out.getvalue().splitlines()
+            for svg in svgs:
+                with open(svg, encoding="utf-8") as f:
+                    text += html.unescape(re.sub(r"<[^>]*>", "", f.read())).replace("\xa0", " ")
+        self.assertEqual(re.findall(r"capture from (\S+)", text), ["<host>", "<host>"])
+        self.assertEqual([os.path.basename(svg) for svg in svgs], ["apple-j616s-services.svg", "apple-j616s-log.svg"])
+        for shown in ("pipewire.service (user <user>)", '{"<user>": 2}', "/home/<user>/"):
+            self.assertIn(shown, text)
+        self.assertNotIn("alice", text)
