@@ -9,20 +9,21 @@ SPEAKER_PROTECTED there).
 """
 
 import glob
-import json
 import math
-import os
 import re
 import shutil
 import subprocess
 
 from . import sysfs
 
-SG_DIR = "/run/speakerguardd"
+# speakerguardd 0.1 rewrites this file while it runs and leaves it there when it
+# stops: "name value" lines, a "# speaker name ..." line with the fields of the
+# model, then one "speaker" line for each speaker.
+SG_STATE = "/run/speakerguardd/state"
 # speakerguardd v2 publishes the graph it installed (key=value lines) and one
 # session file per seat user (space separated key=value pairs).
 SGV2_GRAPH = "/run/speakerguardd-graph/state"
-SGV2_SESSIONS = SG_DIR + "/*/helper/session"
+SGV2_SESSIONS = "/run/speakerguardd/*/helper/session"
 
 
 def _systemctl_active(unit):
@@ -46,74 +47,16 @@ def parse_kv(text, sep=None):
     return out
 
 
-def parse_speakerguardd_state(text):
-    """Parse /run/speakerguardd/state. The '#' header line before each block
-    names the fields, so new blocks or columns are picked up as they come."""
-    out = {"meta": {}, "blocks": {}}
-    if not text:
-        return None
-    lines = text.splitlines()
-    out["meta"]["magic"] = lines[0] if lines else None
-    header = {}
-    for line in lines[1:]:
-        if line == "end":
-            break
-        if line.startswith("#"):
-            f = line[1:].split()
-            if f:
-                header[f[0]] = f[1:]
-            continue
-        f = line.split()
-        if not f:
-            continue
-        if f[0] in header and len(f) - 1 == len(header[f[0]]):
-            rec = {}
-            for k, v in zip(header[f[0]], f[1:]):
-                try:
-                    fv = float(v)
-                    rec[k] = fv if math.isfinite(fv) else v
-                except ValueError:
-                    rec[k] = v
-            out["blocks"].setdefault(f[0], []).append(rec)
-        elif len(f) == 2:
-            try:
-                out["meta"][f[0]] = int(f[1])
-            except ValueError:
-                out["meta"][f[0]] = f[1]
-    return out
-
-
-def tail_jsonl(path, nbytes=65536):
-    """The last complete JSON object of a growing JSON-lines file."""
-    if nbytes <= 0:
-        return None
-    try:
-        with open(sysfs.root(path), "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            start = max(0, size - nbytes)
-            if start > 0:
-                f.seek(start - 1)
-                data = f.read(nbytes + 1)
-            else:
-                f.seek(0)
-                data = f.read(nbytes)
-    except OSError:
-        return None
-    if start > 0:
-        if data.startswith(b"\n"):
-            data = data[1:]
-        else:
-            nl = data.find(b"\n")
-            data = data[nl + 1:] if nl != -1 else b""
-    for line in reversed(data.splitlines()):
+def _number(text):
+    """The number in text. The text itself for nan and inf, which JSON cannot hold."""
+    for kind in (int, float):
         try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            return obj
-    return None
+            v = kind(text)
+            if math.isfinite(v):
+                return v
+        except (ValueError, OverflowError):
+            pass
+    return text
 
 
 def speaker_protection():
@@ -149,49 +92,22 @@ def speaker_protection():
             if k in ("links", "carrier", "amps", "wiring"):
                 rd("speaker.speakerguardd-v2.session.%s.%s" % (uid, k), k, v, path=path)
 
-    state_path = SG_DIR + "/state"
-    if sysfs.exists(state_path):
-        text = sysfs.read(state_path)
+    if sysfs.exists(SG_STATE):
+        text = sysfs.read(SG_STATE)
         if text is None:
-            rd("speaker.speakerguardd.state", "state", "unreadable (needs root)", path=state_path)
-        else:
-            st = parse_speakerguardd_state(text)
-            if st:
-                for k, v in st["meta"].items():
-                    rd("speaker.speakerguardd.%s" % k, k, v, path=state_path)
-                for block, recs in st["blocks"].items():
-                    for rec in recs:
-                        name = str(rec.get("name", "?"))
-                        for k, v in rec.items():
-                            if k == "name":
-                                continue
-                            unit = None
-                            m = re.search(r"_(C|W|V|dB)$", k)
-                            if m:
-                                unit = m.group(1)
-                            rd("speaker.speakerguardd.%s.%s.%s" % (block, name, k), k, v, unit,
-                               "%s %s" % (block, name), state_path)
-    shadow = SG_DIR + "/shadow.jsonl"
-    if sysfs.exists(shadow):
-        last = tail_jsonl(shadow)
-        if last is None:
-            rd("speaker.speakerguardd.shadow", "shadow", "unreadable (needs root)", path=shadow)
-        else:
-            for k in ("t", "gov", "armed", "guard"):
-                if k in last:
-                    rd("speaker.speakerguardd.shadow.%s" % k, k, last[k], path=shadow)
-            spks = last.get("spk")
-            if isinstance(spks, list):
-                for spk in spks:
-                    if not isinstance(spk, dict):
-                        continue
-                    n = str(spk.get("n", "?")).replace(" ", "_")
-                    for k, v in spk.items():
-                        if k == "n":
-                            continue
-                        rd("speaker.speakerguardd.shadow.%s.%s" % (n, k), k,
-                           v if not isinstance(v, list) else ",".join(str(x) for x in v), None,
-                           "shadow " + n, shadow)
+            rd("speaker.speakerguardd.state", "state", "unreadable (needs root)", path=SG_STATE)
+        fields = []
+        for f in map(str.split, (text or "").splitlines()):
+            if f[:2] == ["#", "speaker"]:
+                fields = f[3:]
+            elif len(f) == 2:
+                rd("speaker.speakerguardd.%s" % f[0], f[0], _number(f[1]), path=SG_STATE)
+            elif f[:1] == ["speaker"] and len(f) == len(fields) + 2:
+                for k, v in zip(fields, f[2:]):
+                    unit = k.rpartition("_")[2]
+                    rd("speaker.speakerguardd.speaker.%s.%s" % (f[1], k), k, _number(v),
+                       unit if unit in ("C", "W", "V", "dB") else None, "speaker " + f[1], SG_STATE)
+
     # speakersafetyd keeps no live state file; its blackbox dumps show faults.
     bb = "/var/lib/speakersafetyd/blackbox"
     if sysfs.isdir(bb):

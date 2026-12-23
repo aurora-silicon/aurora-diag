@@ -941,7 +941,7 @@ class Dash(App):
                          "%s · graph %s · amps %s" % (sg["v2"], sg.get("v2_graph") or "-", sg.get("v2_amps") or "-")))
         else:
             rows.append((chip("ok" if sg.get("service") == "active" else "warn", "speakers"), "speakerguardd",
-                         "armed %s · governor %s · hottest coil %s °C" % (sg.get("armed"), sg.get("governor"), fmt(sg.get("hottest_coil_C")))))
+                         "armed %s · hottest coil %s °C" % (sg.get("armed"), fmt(sg.get("hottest_coil_C")))))
         fill(self.query_one("#t-services", DataTable), rows)
 
     def render_log(self):
