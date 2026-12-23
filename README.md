@@ -292,7 +292,7 @@ Anything writable the kernel exposes can be changed through one write path. It r
     aurora-diag fan list | set N RPM | auto
     aurora-diag haptic show | set PRESS RELEASE
     aurora-diag kbd [N]
-    aurora-diag display status | notch on|off | brightness N|N% | reprobe CONNECTOR
+    aurora-diag display status | notch | brightness N|N% | reprobe CONNECTOR
     aurora-diag journal | restore [--from-log]
 
 These stay read only whatever you ask:
@@ -305,7 +305,7 @@ These stay read only whatever you ask:
 
 A machine whose device tree is not an Apple silicon one is read only unless you pass `--allow-unknown`.
 
-**Fans.** `fan set` needs a kernel whose macsmc-hwmon probed with fan control enabled (`fanN_target` writable). Every manual speed runs under a guard that hands the fans back to the SMC when its lease runs out (10 minutes by default), when a die temperature passes `--max-temp` (90 C by default, never above 100 C), when die temperatures cannot be read for 5 seconds, or when the guard stops for any reason. It runs as a transient systemd unit whose `ExecStopPost` hands the fans back even after a crash. Fanless machines are refused.
+**Fans.** `fan set` works on fans whose device tree node has `apple,fan-manual-control`; current kernels make `fanN_target` writable only there. Every manual speed runs under a guard that hands the fans back to the SMC when its lease runs out (10 minutes by default), when a die temperature passes `--max-temp` (90 C by default, never above 100 C), when die temperatures cannot be read for 5 seconds, or when the guard stops for any reason. It runs as a transient systemd unit whose `ExecStopPost` hands the fans back even after a crash. Fanless machines are refused. The kernel has a lease of its own: it hands a fan back 120 seconds after the last write (`macsmc_hwmon.fan_lease_s`). `fan set` writes the speed once, so a longer `--lease` or `--hold` does not keep it past that; set the speed again before then.
 
 **Trackpad click.** `haptic set PRESS RELEASE` changes the strength byte of the actuator's feature reports 0x22 and 0x23 live, on any HID device named as an actuator (MTP and SPI trackpads).
 
@@ -322,7 +322,7 @@ and `VK_EXT_hdr_metadata` for each device with a profile. A null result means
 the probe lacked evidence. These are headless extension queries. Confirming
 HDR presentation still requires a surface on the selected output.
 
-**Notch.** appledrm decides the notch when the DCP probes, so `display notch` takes effect from the next boot and the tool says so.
+**Notch.** `display notch` shows whether compositors get the rows beside the notch. `aurora-diag set /sys/class/drm/cardN-eDP-1/notch shown` (or `hidden`) changes it at once; `display notch on` and `off` only name that command. A boot starts with the boot loader's choice.
 
 ## Logs
 

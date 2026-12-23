@@ -820,8 +820,8 @@ class Dash(App):
     def render_fans(self):
         fl = self.data.get("fans") or []
         self.query_one("#fan-note", Static).update(
-            "Fan speeds change with `aurora-diag fan set N RPM` (guarded, journalled, auto-restored) once the "
-            "kernel allows it (macsmc_hwmon fan_control). Writes from here: select a fan target on Sensors and press e."
+            "Fan speeds change with `aurora-diag fan set N RPM` (guarded, journalled, auto-restored) on "
+            "fans marked writable. Writes from here: select a fan target on Sensors and press e."
             if fl else "No fans: this machine is fanless.")
         fill(self.query_one("#t-fans", DataTable),
              [(f["label"], fmt(f["rpm"], "rpm"), fmt(f["target"]), fmt(f["min"]), fmt(f["max"]),
