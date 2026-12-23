@@ -166,6 +166,42 @@ class TestRedact(unittest.TestCase):
         self.assertEqual(dashboard.redact({"host": "zeus", "log": log})["log"],
                          ['"<host> says hi"\n', '["<host>", 1]\n', "5\n", 'ost":"<host>","file":"<host>-7.3.json"}\n', None])
 
+    def test_login_names(self):
+        from aurora_diag import dashboard
+
+        def cap(user, host="<host>"):
+            return {"host": host, "kernel": "7.3.0-58.fc44.aurora.aarch64",
+                    "slow": {"services": {"user": [{"unit": "pipewire.service", "user": user}], "touchid": {"fprint_users": {user: 2}}},
+                             "demos": [{"what": "a window with a cube", "detail": "aurora-try is not installed for the desktop user"}]},
+                    "log": [json.dumps({"event": "start", "argv": ["tui", "--dump", "/home/%s/capture.json" % user]}, separators=(",", ":"))]}
+        # Also names that are a word in the tool's own texts, in the kernel release, a single letter, or the host's.
+        for user in ("alice", "user", "aurora", "a", "zeus"):
+            with self.subTest(user=user):
+                self.assertEqual(dashboard.redact(cap(user, "zeus")), cap("<user>"))
+
+    def test_login_names_in_other_text(self):
+        from aurora_diag import dashboard
+
+        def cap(user, host, ssid):
+            return {"host": host, "radio": {"title": "Wi-Fi wlan0", "rows": [["SSID", ssid]]},
+                    "audio": {"title": "Default output (PipeWire, %s)" % user}, "sep": ["enrolled prints", '{"%s": 2}' % user],
+                    "demos": [{"detail": "vkcube in %s's session" % user}],
+                    "log": [json.dumps(r, separators=(",", ":")) for r in (
+                        {"host": host, "event": "demo_start", "command": ["/usr/bin/vkcube"], "user": user},
+                        {"host": host, "event": "snapshot", "file": "/run/media/%s/%s-%s.json" % (user, user, host)})]}
+        for host, ssid in (("zeus", "MyLabNet"), ("alice-macbook", "alice-hotspot"), ("macbook-alice", "ali")):
+            with self.subTest(host=host, ssid=ssid):
+                self.assertEqual(dashboard.redact(cap("alice", host, ssid)), cap("<user>", "<host>", "<wifi>"))
+
+    def test_login_names_of_people_not_logged_in(self):
+        from aurora_diag import dashboard
+
+        def cap(a, b, c, prints):
+            return {"host": "<host>", "touchid": {"fprint_users": prints}, "sep": ["enrolled prints", '{"%s": 2, "%s": 1}' % (a, b)],
+                    "log": [json.dumps({"event": "report", "files": ["/home/%s/x.json" % c, "/tmp/%s.txt" % c]}, separators=(",", ":"))]}
+        self.assertEqual(dashboard.redact(cap("alice", "bob", "carol", {"alice": 2, "bob": 1})),
+                         cap("<user>", "<user>", "<user>", {"<user>": 2, "<user 2>": 1}))
+
     def test_long_ssid_in_the_radio_tile(self):
         from aurora_diag import dashboard, sections, sysfs
         link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: MyLabNet-5GHz-Upstairs\n\tsignal: -50 dBm\n"
@@ -178,18 +214,25 @@ class TestRedact(unittest.TestCase):
         self.assertNotIn("MyLabNet", json.dumps(r))
 
     @unittest.skipIf(Dash is None, "Textual is optional; install it to render screenshots")
-    def test_screenshot_shows_no_host_name(self):
+    def test_screenshot_shows_no_host_or_login_name(self):
         from aurora_diag import cli
-        cap = dict(capture(), host="labhost")
+        cap = dict(capture(), host="labhost", log=['{"event":"start","argv":["tui","--dump","/home/alice/capture.json"]}'])
         cap["machine"]["board"] = "apple,j616s"
+        cap["slow"]["services"] = {"user": [{"unit": "pipewire.service", "active": "active", "user": "alice"}],
+                                   "touchid": {"fprint_users": {"alice": 2}}}
+        text = ""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "capture.json")
             with open(path, "w") as f:
                 json.dump(cap, f)
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                cli.main(["--log", os.devnull, "screenshot", path, "-o", d, "--tab", "overview"])
-            svg = out.getvalue().strip()
-            with open(svg, encoding="utf-8") as f:
-                text = html.unescape(f.read()).replace("\xa0", " ")
-        self.assertEqual(re.findall(r"capture from (\S+)", text), ["<host>"])
-        self.assertEqual(os.path.basename(svg), "apple-j616s-overview.svg")
+                cli.main(["--log", os.devnull, "screenshot", path, "-o", d, "--tab", "services,log"])
+            svgs = out.getvalue().splitlines()
+            for svg in svgs:
+                with open(svg, encoding="utf-8") as f:
+                    text += html.unescape(re.sub(r"<[^>]*>", "", f.read())).replace("\xa0", " ")
+        self.assertEqual(re.findall(r"capture from (\S+)", text), ["<host>", "<host>"])
+        self.assertEqual([os.path.basename(svg) for svg in svgs], ["apple-j616s-services.svg", "apple-j616s-log.svg"])
+        for shown in ("pipewire.service (user <user>)", '{"<user>": 2}', "/home/<user>/"):
+            self.assertIn(shown, text)
+        self.assertNotIn("alice", text)
