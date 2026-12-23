@@ -1001,6 +1001,7 @@ def _gdctl():
 def display():
     from . import edid as E
     from . import kms
+    from .display import notch_status
     dcps, ordered = _dcp_nodes()
     cards = []
     for c in sysfs.listdir("/sys/class/drm"):
@@ -1181,9 +1182,9 @@ def display():
     else:
         items.append(item("backlight", "absent", "no backlight class device"))
     notch = next((x["notch_height"] for x in dcps if x["notch_height"]), None)
-    show = sysfs.read("/sys/module/appledrm/parameters/show_notch")
+    state = notch_status()["notch"]
     items.append(item("notch", "ok" if notch else "absent",
-                      ("notch %s px (apple,notch-height), appledrm show_notch=%s" % (notch, show)) if notch else "no apple,notch-height on any DCP node (no notch, or the DT does not describe it)"))
+                      ("notch %s px (apple,notch-height), %s" % (notch, state or "no run-time setting")) if notch else "no apple,notch-height on any DCP node (no notch, or the DT does not describe it)"))
     gd, why = _gdctl()
     if gd:
         tables.append(table("GNOME's view (gdctl show)", ("line",), [[l] for l in gd[:80]]))

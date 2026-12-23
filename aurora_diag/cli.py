@@ -240,7 +240,7 @@ def cmd_fan(args, m):
     if args.fan_cmd == "list" or args.fan_cmd is None:
         fl = fans.fans()
         name, t = fans.hottest()
-        d = {"fans": fl, "fan_control": fans.fan_control_param(), "hottest_die": [name, t],
+        d = {"fans": fl, "kernel_lease_s": fans.kernel_lease(), "hottest_die": [name, t],
              "guard": fans.guard_active(), "lease": fans.read_lease()}
         report(args, d)
     elif args.fan_cmd == "set":
@@ -274,10 +274,9 @@ def cmd_display(args, m):
                       "notch": display.notch_status(),
                       "backlight": display.brightness_path()})
     elif c == "notch":
-        if args.state == "status":
-            report(args, display.notch_status())
-        else:
-            report(args, display.set_notch(m, args.state == "on", args.allow_unknown))
+        if args.state != "status":
+            display.refuse_notch(args.state)
+        report(args, display.notch_status())
     elif c == "brightness":
         report(args, display.set_brightness(m, args.value, args.allow_unknown))
     elif c == "reprobe":
@@ -935,7 +934,7 @@ def parser():
     x = fs.add_parser("set")
     x.add_argument("fan", type=int)
     x.add_argument("rpm", type=int, help="0 hands the fan back to the SMC")
-    x.add_argument("--lease", type=int, default=fans.DEFAULT_LEASE, help="seconds before the guard hands the fan back (default 600)")
+    x.add_argument("--lease", type=int, default=fans.DEFAULT_LEASE, help="seconds before the guard hands the fan back (default 600; the kernel does it after macsmc_hwmon.fan_lease_s, 120 by default)")
     x.add_argument("--max-temp", type=float, default=fans.DEFAULT_MAX_TEMP, help="die temperature at which the guard hands every fan back (default 90, max 100)")
     x.add_argument("--hold", action="store_true")
     x = fs.add_parser("auto")
@@ -954,9 +953,10 @@ def parser():
     d = sub.add_parser("display", help="notch, brightness, connector reprobe, Mutter power save")
     ds = d.add_subparsers(dest="d_cmd")
     ds.add_parser("status")
-    x = ds.add_parser("notch")
-    x.add_argument("state", choices=["on", "off", "status"])
-    x.add_argument("--hold", action="store_true")
+    x = ds.add_parser("notch", help="whether the notch rows are in use, and how to change it")
+    # on, off and --hold are only parsed to name the command that replaced them.
+    x.add_argument("state", nargs="?", choices=["status", "on", "off"], default="status")
+    x.add_argument("--hold", action="store_true", help=argparse.SUPPRESS)
     x = ds.add_parser("brightness")
     x.add_argument("value", help="absolute or N%%")
     x.add_argument("--hold", action="store_true")

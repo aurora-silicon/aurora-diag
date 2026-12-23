@@ -4,6 +4,8 @@
     python3 -m unittest discover -s tests
 """
 
+import contextlib
+import io
 import json
 import os
 import select
@@ -13,11 +15,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from aurora_diag import audio, control, display, fans, log, sources, sysfs  # noqa: E402
+from aurora_diag import audio, cli, control, display, fans, log, sources, sysfs  # noqa: E402
 from aurora_diag.machine import Machine  # noqa: E402
 
 
@@ -82,11 +85,11 @@ def build(root, compat=b"apple,j316s\0apple,t6000\0apple,arm-platform\0", fans_p
     w(root, "/sys/class/leds/kbd_backlight/brightness", "0\n")
     w(root, "/sys/class/leds/kbd_backlight/max_brightness", "255\n", 0o444)
     w(root, "/sys/class/leds/kbd_backlight/trigger", "[none] usb-gadget kbd-capslock\n")
-    w(root, "/sys/module/appledrm/parameters/show_notch", "N\n")
     w(root, "/sys/module/macsmc_hwmon/parameters/fan_control", "Y\n")
     w(root, "/sys/module/spi_apple_qspi/parameters/read_only", "Y\n")
     w(root, "/sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers", "0\n")
     w(root, "/sys/class/drm/card1-eDP-1/status", "connected\n")
+    w(root, "/sys/class/drm/card1-eDP-1/notch", "hidden\n")
     w(root, "/sys/class/drm/card1-eDP-1/enabled", "enabled\n", 0o444)
     w(root, "/sys/class/drm/card1-eDP-1/dpms", "On\n", 0o444)
     w(root, "/sys/class/drm/card1-eDP-1/modes", "3024x1890\n", 0o444)
@@ -300,12 +303,42 @@ class TestPolicy(Base):
         self.assertIn("set", ev)
         self.assertIn("restored", ev)
 
-    def test_notch_reports_not_live(self):
-        res = display.set_notch(self.m, True)
-        self.assertFalse(res["live"])
-        self.assertEqual(sysfs.read(display.NOTCH_PARAM), "Y")
+    def test_notch_status_names_a_path_that_set_accepts(self):
+        path = "/sys/class/drm/card1-eDP-1/notch"
+        res = display.notch_status()
+        self.assertEqual(res["notch"], "hidden")
+        self.assertIn("aurora-diag set %s shown" % path, res["note"])
+        self.assertTrue(control.apply_sysfs(path, "shown", self.m)["verified"])
+        self.assertEqual(display.notch_status()["notch"], "shown")
         control.restore()
-        self.assertEqual(sysfs.read(display.NOTCH_PARAM), "N")
+        self.assertEqual(display.notch_status()["notch"], "hidden")
+        os.unlink(os.path.join(self.root, path.lstrip("/")))
+        res = display.notch_status()
+        self.assertIsNone(res["notch"])
+        self.assertNotIn("aurora-diag set", res["note"])
+
+    def test_old_notch_commands_name_the_new_one(self):
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = cli.main(["--log", os.devnull, "display", "notch", *argv])
+            return rc, out.getvalue(), err.getvalue()
+
+        path = "/sys/class/drm/card1-eDP-1/notch"
+        for argv in ((), ("status",)):
+            rc, out, _ = run(*argv)
+            self.assertFalse(rc)
+            self.assertIn("hidden", out)
+        for argv, value in ((("on",), "shown"), (("off",), "hidden"), (("on", "--hold"), "shown")):
+            with self.subTest(argv=argv), mock.patch.object(sysfs, "write") as write, \
+                    mock.patch.object(cli, "hold_until_signal"):
+                rc, _, err = run(*argv)
+                self.assertEqual(rc, 2)
+                self.assertIn("`aurora-diag set %s %s`" % (path, value), err)
+                write.assert_not_called()
+        os.unlink(os.path.join(self.root, path.lstrip("/")))
+        rc, _, err = run("on")
+        self.assertEqual(rc, 2)
+        self.assertNotIn("aurora-diag set", err)
 
 
 class TestFans(Base):
@@ -325,8 +358,28 @@ class TestFans(Base):
     def test_readonly_target_explains(self):
         build(self.root)
         os.chmod(os.path.join(self.root, "sys/class/hwmon/hwmon2/fan1_target"), 0o444)
-        with self.assertRaisesRegex(control.Refused, "fan_control=1"):
-            fans.set_fan(Machine(), 1, 3000, start_guard=False)
+        param = os.path.join(self.root, "sys/module/macsmc_hwmon/parameters/fan_control")
+        for old in (True, False):
+            if not old:
+                os.unlink(param)
+            with self.subTest(kernel_has_fan_control=old), \
+                    self.assertRaisesRegex(control.Refused, "apple,fan-manual-control") as e:
+                fans.set_fan(Machine(), 1, 3000, start_guard=False)
+            self.assertEqual("fan_control=1" in str(e.exception), old)
+            self.assertEqual("No boot parameter" in str(e.exception), not old)
+
+    def test_shorter_kernel_lease_is_reported(self):
+        build(self.root)
+        m = Machine()
+        self.assertNotIn("note", fans.set_fan(m, 1, 3000, lease=600, start_guard=False))
+        w(self.root, "/sys/module/macsmc_hwmon/parameters/fan_lease_s", "120\n")
+        res = fans.set_fan(m, 1, 3000, lease=600, start_guard=False)
+        self.assertEqual(res["kernel_lease_s"], 120)
+        self.assertIn("120 s after this write", res["note"])
+        self.assertNotIn("note", fans.set_fan(m, 1, 3000, lease=60, start_guard=False))
+        self.assertNotIn("note", fans.set_fan(m, 1, 0, start_guard=False))
+        w(self.root, "/sys/module/macsmc_hwmon/parameters/fan_lease_s", "5\n")
+        self.assertEqual(fans.kernel_lease(), 10)
 
     def _guard(self, max_temp=90, *, events=False):
         env = dict(os.environ)
