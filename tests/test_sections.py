@@ -119,6 +119,43 @@ class TestDecoders(unittest.TestCase):
         e = edid.edid(bytes(base + ext))
         self.assertNotIn("vendor_blocks", e)
 
+    def _edid_with_hf_vsdb(self, payload):
+        ext = bytes([0x02, 3, 5 + len(payload), 0, (3 << 5) | len(payload)]) + payload
+        return make_edid()[:128] + ext.ljust(128, b"\0")
+
+    def test_edid_hdmi_forum_vrr_offsets(self):
+        # HDMI Forum VSDB payload (after CTA header byte):
+        # [0..2]=OUI d8 5d c4, [3]=ver 1, [4..6]=TMDS/flags/FRL, [7]=ALLM/gaming,
+        # [8]=VRRmax[9:8]|VRRmin[5:0], [9]=VRRmax[7:0], [10]=DSC 1.2 flags.
+        head = bytes([0xd8, 0x5d, 0xc4, 0x01, 0x00, 0x00, 0x00, 0x02])  # ALLM=1
+
+        with self.subTest("10-byte 48..120 Hz"):
+            e10 = edid.edid(self._edid_with_hf_vsdb(head + bytes([48, 120])))
+            self.assertEqual(e10.get("hdmi_vrr_Hz"), [48, 120])
+            self.assertTrue(e10["vrr_hint"])
+            self.assertTrue(e10["hdmi_allm"])
+
+        with self.subTest("10-byte 48..360 Hz high bits"):
+            # 360 = (1 << 8) | 104: tests VRRmax[9:8] in payload[8] bits 7:6.
+            e360 = edid.edid(self._edid_with_hf_vsdb(head + bytes([(1 << 6) | 48, 104])))
+            self.assertEqual(e360.get("hdmi_vrr_Hz"), [48, 360])
+            self.assertTrue(e360["vrr_hint"])
+
+        with self.subTest("11-byte 48..120 Hz with DSC 1.2 byte"):
+            e11 = edid.edid(self._edid_with_hf_vsdb(head + bytes([48, 120, 0x80])))
+            self.assertEqual(e11.get("hdmi_vrr_Hz"), [48, 120])
+            self.assertTrue(e11["vrr_hint"])
+
+        with self.subTest("11-byte no VRR with DSC 1.2 byte"):
+            e_novrr = edid.edid(self._edid_with_hf_vsdb(head + bytes([0, 0, 0x80])))
+            self.assertNotIn("hdmi_vrr_Hz", e_novrr)
+            self.assertFalse(e_novrr["vrr_hint"])
+
+        with self.subTest("9-byte VRRmin only"):
+            e9 = edid.edid(self._edid_with_hf_vsdb(head + bytes([48])))
+            self.assertEqual(e9.get("hdmi_vrr_Hz"), [48, 0])
+            self.assertTrue(e9["vrr_hint"])
+
     def test_edid_displayid_block_length_bounded_by_section_stop(self):
         base = bytearray(make_edid()[:128])
         base[126] = 1
