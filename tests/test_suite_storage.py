@@ -39,6 +39,46 @@ class SuiteStorageTest(unittest.TestCase):
         sysfs.ROOT = self._old_root
         self._tmp.cleanup()
 
+    def storage(self):
+        with mock.patch("aurora_diag.suites.storage._fs_space", return_value=[]), \
+             mock.patch("aurora_diag.suites.storage._nvme_smart", return_value=(None, "unavailable")):
+            return suite.run_suites(Machine(), names=["storage"], redactor=privacy.Redactor([], [], [], [], uuids=True))
+
+    def test_nvme_cell_uses_only_apple_controller(self):
+        base = "/sys/class/nvme/nvme"
+        _write(self.root, base + "1/hwmon0/temp1_input", "38000")
+        for apple, pcie in (("1", "0"), ("0", "1")):
+            for index, transport in ((apple, "apple-nvme"), (pcie, "pcie")):
+                _write(self.root, base + index + "/transport", transport)
+                _write(self.root, base + index + "/model", transport + "-model")
+                _write(self.root, base + index + "/state", "live")
+            for has_ns, state in ((False, "live"), (True, "live"), (True, "dead")):
+                with self.subTest(apple=apple, has_ns=has_ns, pcie_state=state):
+                    ns = base + apple + "/nvme" + apple + "n1"
+                    if has_ns:
+                        _write(self.root, ns + "/nsid", "1")
+                    elif os.path.isdir(sysfs.root(ns)):
+                        os.remove(sysfs.root(ns + "/nsid"))
+                        os.rmdir(sysfs.root(ns))
+                    _write(self.root, base + pcie + "/nvme" + pcie + "n1/nsid", "1")
+                    _write(self.root, base + pcie + "/state", state)
+                    doc = self.storage()
+                    cell = doc["cells"]["nvme"]
+                    self.assertEqual(cell["hv_state"], "working" if has_ns else "broken")
+                    self.assertIn("apple-nvme-model", cell["summary"])
+                    self.assertIn("(%d ns," % int(has_ns), cell["summary"])
+                    storage = doc["suites"]["storage"]
+                    self.assertEqual(len(storage["details"]["nvme"]), 2)
+                    other = next(r for r in storage["checks"] if r["name"] == "storage.nvme" + pcie)
+                    self.assertNotIn("cell", other)
+                    self.assertEqual(other["level"], "fail" if state == "dead" else "pass")
+
+    def test_unidentified_internal_nvme_is_untested(self):
+        for transport in ("pcie", ""):
+            with self.subTest(transport=transport):
+                _write(self.root, "/sys/class/nvme/nvme0/transport", transport)
+                self.assertEqual(self.storage()["cells"]["nvme"]["hv_state"], "untested")
+
     def test_nvme_live_and_smart_passed_strips_serial(self):
         m = Machine()
         red = privacy.Redactor([], [], [], [], uuids=True)

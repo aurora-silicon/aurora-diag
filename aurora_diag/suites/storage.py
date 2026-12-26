@@ -109,23 +109,8 @@ def _fs_space():
     return out
 
 
-def run(machine, options):
-    timeout = min(float((options or {}).get("timeout", 15.0)), 10.0)
+def _nvme_checks(ctrls):
     checks = []
-    details = {}
-
-    ctrls, cerr = timed(_nvme_inventory, timeout + 2.0, timeout)
-    if cerr or ctrls is None:
-        checks.append(suite.row("storage.nvme", "fail", "NVMe probe " + (cerr or "failed"), cell="nvme"))
-        cells = {"nvme": suite.cell("fail", "broken", "NVMe probe failed", passive=True)}
-        return {"checks": checks, "cells": cells, "details": details}
-
-    details["nvme"] = ctrls
-    if not ctrls:
-        checks.append(suite.row("storage.nvme", "fail", "no NVMe controller found in /sys/class/nvme", cell="nvme"))
-        cells = {"nvme": suite.cell("fail", "broken", "no NVMe controller", passive=True)}
-        return {"checks": checks, "cells": cells, "details": details}
-
     bad_state = [c for c in ctrls if c.get("state") not in ("live", None)]
     ns_total = sum(len(c["namespaces"]) for c in ctrls)
     c0 = ctrls[0]
@@ -200,6 +185,37 @@ def run(machine, options):
             cell="nvme",
         ))
 
+    summary = "%s fw %s (%d ns, state=%s)" % (
+        c0.get("model") or c0["name"], c0.get("firmware") or "-", ns_total, c0.get("state") or "?")
+    return checks, summary
+
+
+def run(machine, options):
+    timeout = min(float((options or {}).get("timeout", 15.0)), 10.0)
+    checks = []
+    details = {}
+
+    ctrls, cerr = timed(_nvme_inventory, timeout + 2.0, timeout)
+    if cerr or ctrls is None:
+        checks.append(suite.row("storage.nvme", "fail", "NVMe probe " + (cerr or "failed"), cell="nvme"))
+        cells = {"nvme": suite.cell("fail", "broken", "NVMe probe failed", passive=True)}
+        return {"checks": checks, "cells": cells, "details": details}
+
+    details["nvme"] = ctrls
+    if not ctrls:
+        checks.append(suite.row("storage.nvme", "fail", "no NVMe controller found in /sys/class/nvme", cell="nvme"))
+        cells = {"nvme": suite.cell("fail", "broken", "no NVMe controller", passive=True)}
+        return {"checks": checks, "cells": cells, "details": details}
+
+    # The nvme cell describes the internal disk. Keep other drives in the
+    # inventory and report their health without attributing it to that cell.
+    internal = [c for c in ctrls if c.get("transport") in ("apple-nvme", "apple-ans")]
+    if internal:
+        checks, summary = _nvme_checks(internal)
+    else:
+        summary = "No Apple NVMe controller identified"
+        checks.append(suite.row("storage.nvme", "skip", summary, cell="nvme"))
+
     fs, ferr = timed(_fs_space, timeout)
     if not ferr and fs:
         details["filesystems"] = fs
@@ -217,9 +233,13 @@ def run(machine, options):
                 cell="nvme",
             ))
 
-    res, _, _ = suite.summarize(checks)
+    res = suite.summarize(checks)[0] if internal else "skip"
     hv = {"pass": "working", "warn": "partial", "fail": "broken", "skip": "untested"}[res]
-    summary = "%s fw %s (%d ns, state=%s)" % (
-        c0.get("model") or c0["name"], c0.get("firmware") or "-", ns_total, c0.get("state") or "?")
     cells = {"nvme": suite.cell(res, hv, summary, passive=True)}
+
+    for ctrl in ctrls:
+        if ctrl not in internal:
+            rows, _ = _nvme_checks([ctrl])
+            checks.append(suite.row("storage." + ctrl["name"], suite.summarize(rows)[0],
+                                    "; ".join(row["reason"] for row in rows)))
     return {"checks": checks, "cells": cells, "details": details}
