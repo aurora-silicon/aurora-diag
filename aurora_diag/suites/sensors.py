@@ -140,24 +140,121 @@ def run(machine, options):
         else:
             checks.append(suite.row("sensors.hwmon", "fail", "no active positive temperature sensors in hwmon", cell="smc"))
 
+    dt_fl, dt_ferr = timed(fans.dt_fans, timeout)
     fl, ferr = timed(fans.fans, timeout)
+    if dt_ferr:
+        details["dt_fans_error"] = dt_ferr
     if ferr:
         checks.append(suite.row("sensors.fans", "warn", "fan probe " + ferr, cell="smc"))
     else:
         fl = fl or []
         details["fans"] = [{"label": f["label"], "rpm": f["rpm"], "min": f["min"], "max": f["max"]} for f in fl]
+        if dt_fl is not None:
+            details["dt_fans"] = [{"node": f["node"], "label": f["label"]} for f in dt_fl]
         if not fl:
-            checks.append(suite.row("sensors.fans", "pass", "fanless (no fan hwmon channels)", cell="smc"))
+            if dt_ferr:
+                checks.append(suite.row(
+                    "sensors.fans", "warn",
+                    "0 hwmon fan channels; device-tree fan probe " + dt_ferr,
+                    cell="smc",
+                ))
+            elif dt_fl:
+                checks.append(suite.row(
+                    "sensors.fans", "fail",
+                    "device tree declares %d fan(s) (%s), but hwmon exposes 0" % (
+                        len(dt_fl), ", ".join(f["label"] for f in dt_fl)),
+                    cell="smc",
+                ))
+            elif dt_fl is not None:
+                checks.append(suite.row("sensors.fans", "pass", "fanless (confirmed by device tree; 0 fan channels)", cell="smc"))
+            else:
+                checks.append(suite.row("sensors.fans", "pass", "fanless (no fan hwmon channels)", cell="smc"))
         else:
             bad_fans = [f for f in fl if f.get("rpm") is None or f["rpm"] < 0]
             if bad_fans:
                 checks.append(suite.row("sensors.fans", "fail", "unreadable/negative fan RPM", cell="smc"))
+            elif dt_ferr:
+                checks.append(suite.row(
+                    "sensors.fans", "warn",
+                    "%d fan(s): %s (device-tree fan probe %s)" % (
+                        len(fl), ", ".join("%s=%d rpm" % (f["label"], f["rpm"]) for f in fl), dt_ferr),
+                    cell="smc",
+                ))
+            elif dt_fl is not None and len(fl) < len(dt_fl):
+                checks.append(suite.row(
+                    "sensors.fans", "fail",
+                    "device tree declares %d fan(s), hwmon exposes %d (%s)" % (
+                        len(dt_fl), len(fl), ", ".join("%s=%d rpm" % (f["label"], f["rpm"]) for f in fl)),
+                    cell="smc",
+                ))
             else:
                 checks.append(suite.row(
                     "sensors.fans", "pass",
                     "%d fan(s): %s" % (len(fl), ", ".join("%s=%d rpm" % (f["label"], f["rpm"]) for f in fl)),
                     cell="smc",
                 ))
+
+    dt_tz, dt_tz_err = timed(fans.dt_thermal_zones, timeout)
+    sysfs_tz, sysfs_tz_err = timed(fans.sysfs_thermal_zones, timeout)
+    if sysfs_tz_err or sysfs_tz is None:
+        checks.append(suite.row(
+            "sensors.thermal_zones", "warn",
+            "thermal zone probe " + (sysfs_tz_err or "failed"),
+            cell="smc",
+        ))
+    elif dt_tz_err:
+        details["thermal_zones"] = {
+            "exposed": len(sysfs_tz),
+            "exposed_types": sorted(sysfs_tz),
+            "dt_declared": None,
+            "dt_error": dt_tz_err,
+        }
+        checks.append(suite.row(
+            "sensors.thermal_zones", "warn",
+            "%d thermal zone(s) exposed; device-tree thermal-zones probe %s" % (len(sysfs_tz), dt_tz_err),
+            cell="smc",
+        ))
+    elif dt_tz:
+        matched_tz, missing_tz = fans.match_dt_thermal_zones(dt_tz, sysfs_tz)
+        details["thermal_zones"] = {
+            "exposed": len(sysfs_tz),
+            "exposed_types": sorted(sysfs_tz),
+            "dt_declared": len(dt_tz),
+            "matched": matched_tz,
+            "missing": missing_tz,
+        }
+        if not matched_tz:
+            checks.append(suite.row(
+                "sensors.thermal_zones", "fail",
+                "device tree declares %d thermal zone(s), but 0 bound in /sys/class/thermal (missing: %s)" % (
+                    len(dt_tz), fans.fmt_names(missing_tz)),
+                cell="smc",
+            ))
+        elif missing_tz:
+            checks.append(suite.row(
+                "sensors.thermal_zones", "warn",
+                "%d of %d device-tree thermal zone(s) bound in /sys/class/thermal (missing: %s)" % (
+                    len(matched_tz), len(dt_tz), fans.fmt_names(missing_tz)),
+                cell="smc",
+            ))
+        else:
+            checks.append(suite.row(
+                "sensors.thermal_zones", "pass",
+                "%d thermal zone(s) exposed (all %d device-tree zones bound)" % (len(sysfs_tz), len(dt_tz)),
+                cell="smc",
+            ))
+    else:
+        details["thermal_zones"] = {
+            "exposed": len(sysfs_tz),
+            "exposed_types": sorted(sysfs_tz),
+            "dt_declared": len(dt_tz) if dt_tz is not None else None,
+        }
+        if sysfs_tz:
+            checks.append(suite.row(
+                "sensors.thermal_zones", "pass",
+                "%d thermal zone(s) exposed" % len(sysfs_tz),
+                cell="smc",
+            ))
 
     ps, perr = timed(_power_supplies, timeout)
     if perr or ps is None:

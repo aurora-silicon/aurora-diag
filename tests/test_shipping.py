@@ -182,6 +182,60 @@ class PlatformTests(GateTestBase):
         self.assertEqual(d["exit"], 2)
         self.assertEqual({c["name"]: c["level"] for c in d["checks"]}["fans"], "fail")
 
+    def test_dt_fan_and_thermal_zone_parity(self):
+        # Fanless DT (0 fans under apple,smc-hwmon) + 2 enabled DT thermal zones.
+        _w(self.root, "/proc/device-tree/soc/smc@38c600000/hwmon/compatible", b"apple,smc-hwmon\0")
+        _w(self.root, "/proc/device-tree/thermal-zones/cpu-e0-thermal/thermal-sensors", b"\x00\x00\x00\x01\x00\x00\x00\x00")
+        _w(self.root, "/proc/device-tree/thermal-zones/cpu-p0-thermal/thermal-sensors", b"\x00\x00\x00\x01\x00\x00\x00\x01")
+        _w(self.root, "/proc/device-tree/thermal-zones/no-sensor/polling-delay", b"\x00\x00\x03\xe8")
+
+        # Non-DT sysfs zone alone must NOT mask missing DT thermal zones.
+        _w(self.root, "/sys/class/thermal/thermal_zone9/type", "macsmc_soc_die")
+        _w(self.root, "/sys/class/thermal/thermal_zone9/temp", "40000")
+        d = self.gate()
+        by_name = {c["name"]: c for c in d["checks"]}
+        self.assertEqual(by_name["fans"]["level"], "pass")
+        self.assertIn("confirmed by device tree", by_name["fans"]["reason"])
+        self.assertEqual(by_name["thermal.zones"]["level"], "fail")
+        self.assertIn("cpu-e0-thermal", by_name["thermal.zones"]["reason"])
+        self.assertIn("cpu-p0-thermal", by_name["thermal.zones"]["reason"])
+        self.assertEqual(d["exit"], 2)
+
+        # Exposing only 1 DT zone alongside macsmc_soc_die warns with exact missing name.
+        _w(self.root, "/sys/class/thermal/thermal_zone0/type", "cpu-e0-thermal")
+        _w(self.root, "/sys/class/thermal/thermal_zone0/temp", "40000")
+        d = self.gate()
+        by_name = {c["name"]: c for c in d["checks"]}
+        self.assertEqual(by_name["thermal.zones"]["level"], "warn")
+        self.assertIn("cpu-p0-thermal", by_name["thermal.zones"]["reason"])
+
+        # Exposing all matching sysfs thermal zones passes (even with extra macsmc_soc_die).
+        _w(self.root, "/sys/class/thermal/thermal_zone1/type", "cpu-p0-thermal")
+        _w(self.root, "/sys/class/thermal/thermal_zone1/temp", "42000")
+        d = self.gate()
+        by_name = {c["name"]: c for c in d["checks"]}
+        self.assertEqual(d["exit"], 0, d["checks"])
+        self.assertEqual(by_name["thermal.zones"]["level"], "pass")
+
+        # Fanned DT (fan-f0ac) with 0 hwmon fans must fail instead of passing as fanless.
+        _w(self.root, "/proc/device-tree/soc/smc@38c600000/hwmon/fan-f0ac/label", b"Fan\0")
+        d = self.gate()
+        by_name = {c["name"]: c for c in d["checks"]}
+        self.assertEqual(d["exit"], 2)
+        self.assertEqual(by_name["fans"]["level"], "fail")
+        self.assertIn("device tree declares 1 fan(s)", by_name["fans"]["reason"])
+        self.assertNotIn("fanless", by_name["fans"]["reason"])
+
+        # Exposing the hwmon fan restores pass.
+        _w(self.root, "/sys/class/hwmon/hwmon1/name", "macsmc_hwmon")
+        _w(self.root, "/sys/class/hwmon/hwmon1/fan1_label", "Fan")
+        _w(self.root, "/sys/class/hwmon/hwmon1/fan1_input", "1700")
+        _w(self.root, "/sys/class/hwmon/hwmon1/fan1_min", "1200")
+        _w(self.root, "/sys/class/hwmon/hwmon1/fan1_max", "5800")
+        d = self.gate()
+        self.assertEqual(d["exit"], 0, d["checks"])
+        self.assertEqual({c["name"]: c["level"] for c in d["checks"]}["fans"], "pass")
+
     def test_thermal_bounds_ignores_inactive_power_gated_sensors(self):
         # Simulate J615 M3 Air idle power-gated GPU die sensors reporting
         # negative or zero readings alongside valid positive sensors.

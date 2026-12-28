@@ -99,6 +99,34 @@ class SnapshotHardening(unittest.TestCase):
         )
         self.assertTrue(any(c["section"] == "gl" and c["key"] == "gles extension_count" for c in ch2))
 
+    def test_diff_backwards_compatible_with_snapshots_lacking_dt_thermal_facts(self):
+        old_snap = {
+            "kernel": {},
+            "firmware": {},
+            "subsystems": {},
+            "inventory": {"thermal": {"fans": 1, "zones": ["macsmc_soc_die"], "cooling": [], "temp_channels": 10}},
+        }
+        new_snap = {
+            "kernel": {},
+            "firmware": {},
+            "subsystems": {},
+            "inventory": {"thermal": {"fans": 1, "dt_fans": 1, "zones": ["macsmc_soc_die"],
+                                      "dt_zones": [], "cooling": [], "temp_channels": 10}},
+        }
+        # Diffing old (no dt_fans/dt_zones) vs new produces no spurious inventory changes.
+        self.assertEqual(snapshot.diff(old_snap, new_snap), [])
+        # When both snapshots have dt_fans/dt_zones, real changes are reported.
+        new_snap_changed = {
+            "kernel": {},
+            "firmware": {},
+            "subsystems": {},
+            "inventory": {"thermal": {"fans": 1, "dt_fans": 0, "zones": ["macsmc_soc_die"],
+                                      "dt_zones": ["cpu-e0-thermal"], "cooling": [], "temp_channels": 10}},
+        }
+        ch = {c["key"]: c["severity"] for c in snapshot.diff(new_snap, new_snap_changed)}
+        self.assertEqual(ch.get("thermal.dt_fans"), "change")
+        self.assertEqual(ch.get("thermal.dt_zones"), "change")
+
 
 class StatusAndEdidHardening(unittest.TestCase):
     def test_software_tolerates_malformed_proc_uptime(self):

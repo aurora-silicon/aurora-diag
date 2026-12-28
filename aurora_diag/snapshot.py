@@ -20,6 +20,7 @@ from .probe import timed
 
 SCHEMA = "aurora-diag/snapshot"
 SCHEMA_VERSION = 1
+_OPTIONAL_INVENTORY_KEYS = frozenset({"thermal.dt_fans", "thermal.dt_zones"})
 
 
 def sensor_id(name):
@@ -283,6 +284,9 @@ def diff(a, b):
     fa, fb = _flat(a.get("inventory") or {}), _flat(b.get("inventory") or {})
     if fa and fb:
         for k in sorted(set(fa) | set(fb)):
+            # Older snapshots predate DT fan/thermal-zone facts; skip when one side lacks them.
+            if k in _OPTIONAL_INVENTORY_KEYS and (k not in fa or k not in fb):
+                continue
             if fa.get(k) != fb.get(k):
                 x, y = fa.get(k), fb.get(k)
                 sev = "regression" if (x and not y and re.search(r"(driver|bound|firmware|model)", k)) else "change"

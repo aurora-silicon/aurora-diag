@@ -615,3 +615,85 @@ class TestBatteryHealth(Base):
             "charge_full_design": 0,
         })
         self.assertIn("health None%", detail)
+
+
+class TestThermalDtParity(Base):
+    """Thermal section cross-checks hwmon fans and sysfs thermal zones against DT."""
+
+    def _add_temp(self):
+        w(self.root, "/sys/class/hwmon/hwmon0/name", "macsmc_hwmon\n", 0o444)
+        w(self.root, "/sys/class/hwmon/hwmon0/temp1_label", "SoC Die\n", 0o444)
+        w(self.root, "/sys/class/hwmon/hwmon0/temp1_input", "42000\n", 0o444)
+
+    def test_fanless_with_dt_thermal_zones_present_and_missing(self):
+        self._add_temp()
+        dt_node(self.root, "soc/smc@38c600000/hwmon", "apple,smc-hwmon")
+        tz_dir = os.path.join(self.root, "sys/firmware/devicetree/base/thermal-zones")
+        for z in ("cpu-e0-thermal", "cpu-p0-thermal"):
+            os.makedirs(os.path.join(tz_dir, z), exist_ok=True)
+            with open(os.path.join(tz_dir, z, "thermal-sensors"), "wb") as f:
+                f.write(b"\x00\x00\x00\x01\x00\x00\x00\x00")
+        # Child without thermal-sensors must be ignored.
+        os.makedirs(os.path.join(tz_dir, "metadata-only"), exist_ok=True)
+
+        # 0 sysfs thermal zones when DT declares 2 -> fail with exact missing names.
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["fans"]["level"], "absent")
+        self.assertIn("confirmed by device tree", items["fans"]["detail"])
+        self.assertEqual(items["thermal zones"]["level"], "fail")
+        self.assertIn("cpu-e0-thermal", items["thermal zones"]["detail"])
+        self.assertIn("cpu-p0-thermal", items["thermal zones"]["detail"])
+        self.assertEqual(s["level"], "fail")
+        self.assertEqual(s["facts"]["dt_fans"], 0)
+        self.assertEqual(s["facts"]["dt_zones"], ["cpu-e0-thermal", "cpu-p0-thermal"])
+
+        # Extra non-DT sysfs zone (macsmc_soc_die) must NOT mask missing DT zones.
+        w(self.root, "/sys/class/thermal/thermal_zone0/type", "macsmc_soc_die\n", 0o444)
+        w(self.root, "/sys/class/thermal/thermal_zone0/temp", "40000\n", 0o444)
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["thermal zones"]["level"], "fail")
+        self.assertIn("cpu-e0-thermal", items["thermal zones"]["detail"])
+        self.assertIn("cpu-p0-thermal", items["thermal zones"]["detail"])
+
+        # 1 of 2 DT thermal zones + extra macsmc_soc_die -> warn with exact missing name.
+        w(self.root, "/sys/class/thermal/thermal_zone1/type", "cpu-e0-thermal\n", 0o444)
+        w(self.root, "/sys/class/thermal/thermal_zone1/temp", "41000\n", 0o444)
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["thermal zones"]["level"], "warn")
+        self.assertIn("cpu-p0-thermal", items["thermal zones"]["detail"])
+        self.assertNotIn("cpu-e0-thermal", items["thermal zones"]["detail"])
+        self.assertEqual(s["level"], "warn")
+
+        # 2 of 2 DT thermal zones + extra macsmc_soc_die -> ok.
+        w(self.root, "/sys/class/thermal/thermal_zone2/type", "cpu-p0-thermal\n", 0o444)
+        w(self.root, "/sys/class/thermal/thermal_zone2/temp", "43000\n", 0o444)
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["thermal zones"]["level"], "ok")
+        self.assertEqual(s["level"], "ok")
+
+    def test_fanned_dt_missing_hwmon_fan_fails_section(self):
+        self._add_temp()
+        hw = dt_node(self.root, "soc/smc@38c600000/hwmon", "apple,smc-hwmon")
+        fan_dir = os.path.join(hw, "fan-f0ac")
+        os.makedirs(fan_dir, exist_ok=True)
+        with open(os.path.join(fan_dir, "label"), "wb") as f:
+            f.write(b"Fan\0")
+
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["fans"]["level"], "fail")
+        self.assertIn("device tree declares 1", items["fans"]["detail"])
+        self.assertEqual(s["level"], "fail")
+        self.assertEqual(s["facts"]["dt_fans"], 1)
+
+        # Exposing hwmon fan resolves the failure.
+        w(self.root, "/sys/class/hwmon/hwmon0/fan1_label", "Fan\n", 0o444)
+        w(self.root, "/sys/class/hwmon/hwmon0/fan1_input", "1600\n", 0o444)
+        s = sections.thermal()
+        items = {i["key"]: i for i in s["items"]}
+        self.assertEqual(items["fans"]["level"], "ok")
+        self.assertEqual(s["level"], "ok")

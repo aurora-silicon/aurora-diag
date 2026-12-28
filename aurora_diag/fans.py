@@ -20,6 +20,7 @@ when any of these happens:
 A machine with no fan channels (the MacBook Neo, the Airs) is refused.
 """
 
+from collections import Counter
 import json
 import math
 import os
@@ -37,8 +38,166 @@ GUARD_UNIT = "aurora-diag-fan-guard"
 DEFAULT_LEASE = 600
 DEFAULT_MAX_TEMP = 90.0
 HARD_MAX_TEMP = 100.0
+THERMAL_NAME_LENGTH = 20  # hwfact-ok: interface constant, THERMAL_NAME_LENGTH in <linux/thermal.h>
 DIE_ZONE = re.compile(r"(cpu|gpu|soc|die|ane|pmgr)", re.I)
 DIE_LABEL = re.compile(r"(die|soc|cpu|gpu|p-core|e-core|pcore|ecore)", re.I)
+_DT_SKIP_DIRS = frozenset({"chosen", "aliases", "reserved-memory", "__symbols__", "cpus"})
+
+
+def _dt_bases():
+    """Deduplicated device-tree roots that exist under sysfs.ROOT."""
+    bases = []
+    seen = set()
+    for base in ("/sys/firmware/devicetree/base", "/proc/device-tree"):
+        if sysfs.isdir(base):
+            rp = os.path.realpath(sysfs.root(base))
+            if rp not in seen:
+                seen.add(rp)
+                bases.append(base)
+    return bases
+
+
+def _dt_enabled(path):
+    """True unless a DT node explicitly sets status to something other than ok/okay."""
+    st = sysfs.dt_strings(path + "/status")
+    return not st or st[0] in ("okay", "ok")
+
+
+def dt_fans():
+    """Enabled fan subnodes under any enabled apple,smc-hwmon DT node.
+
+    Returns a list of fan dicts when the device tree contains an enabled
+    apple,smc-hwmon node ([] on a fanless Mac), or None when no device tree
+    or no enabled apple,smc-hwmon node is present.
+    """
+    bases = _dt_bases()
+    if not bases:
+        return None
+    found_hwmon = False
+    out = []
+    seen_paths = set()
+
+    def walk(base, rel, depth):
+        nonlocal found_hwmon
+        cur = base + ("/" + rel if rel else "")
+        for entry in sysfs.listdir(cur):
+            if not rel and entry in _DT_SKIP_DIRS:
+                continue
+            if entry.startswith("opp-table"):
+                continue
+            child_rel = (rel + "/" + entry) if rel else entry
+            child = base + "/" + child_rel
+            if os.path.islink(sysfs.root(child)) or not sysfs.isdir(child) or not _dt_enabled(child):
+                continue
+            compats = sysfs.dt_strings(child + "/compatible")
+            if any(c == "apple,smc-hwmon" or c.endswith("-smc-hwmon") for c in compats):
+                found_hwmon = True
+                for sub in sysfs.listdir(child):
+                    sub_path = child + "/" + sub
+                    if os.path.islink(sysfs.root(sub_path)) or not sysfs.isdir(sub_path) or not _dt_enabled(sub_path):
+                        continue
+                    is_fan = (
+                        sub == "fan"
+                        or sub.startswith("fan-")
+                        or sub.startswith("fan@")
+                        or any(f.startswith("apple,fan-") for f in sysfs.listdir(sub_path))
+                    )
+                    if not is_fan:
+                        continue
+                    sub_rel = child_rel + "/" + sub
+                    if sub_rel in seen_paths:
+                        continue
+                    seen_paths.add(sub_rel)
+                    label = (sysfs.dt_strings(sub_path + "/label") or [sub])[0]
+                    out.append({
+                        "node": sub,
+                        "label": label,
+                        "path": sub_rel,
+                        "manual_control": sysfs.exists(sub_path + "/apple,fan-manual-control"),
+                    })
+                continue
+            if depth < 12:
+                walk(base, child_rel, depth + 1)
+
+    for base in bases:
+        walk(base, "", 0)
+    return out if found_hwmon else None
+
+
+def dt_thermal_zones():
+    """Sorted names of enabled child zones with thermal-sensors under /thermal-zones.
+
+    Returns a list of zone names ([] when /thermal-zones is absent, disabled,
+    or has no enabled zones carrying thermal-sensors), or None when no device
+    tree is present.
+    """
+    bases = _dt_bases()
+    if not bases:
+        return None
+    zones = set()
+    for base in bases:
+        tz_dir = base + "/thermal-zones"
+        if not sysfs.isdir(tz_dir) or not _dt_enabled(tz_dir):
+            continue
+        for entry in sysfs.listdir(tz_dir):
+            child = tz_dir + "/" + entry
+            if not sysfs.isdir(child) or not _dt_enabled(child):
+                continue
+            if not sysfs.exists(child + "/thermal-sensors"):
+                continue
+            zones.add(entry)
+    return sorted(zones)
+
+
+def sysfs_thermal_zones():
+    """Exposed thermal zone type strings under /sys/class/thermal."""
+    out = []
+    base = "/sys/class/thermal"
+    for z in sysfs.listdir(base):
+        if not z.startswith("thermal_zone"):
+            continue
+        typ = sysfs.read(base + "/" + z + "/type")
+        out.append(typ if typ else z)
+    return out
+
+
+def match_dt_thermal_zones(dt_zones, exposed_types):
+    """Partition expected DT thermal zone names into (matched, missing).
+
+    Linux drivers/thermal/thermal_of.c registers each OF thermal zone using
+    np->name (stripping any @unit-address), truncated by thermal_core.c to
+    THERMAL_NAME_LENGTH - 1 (19) characters in sysfs thermal_zone*/type.
+    Each exposed sysfs type is consumed once so colliding truncated names
+    cannot both be satisfied by a single exposed zone.
+    """
+    remaining = Counter(exposed_types)
+    max_len = THERMAL_NAME_LENGTH - 1
+    matched_idx = set()
+    # First pass: exact matches take priority.
+    for idx, z in enumerate(dt_zones):
+        if remaining[z] > 0:
+            remaining[z] -= 1
+            matched_idx.add(idx)
+    # Second pass: stripped @unit-address, then 19-char truncated prefix.
+    for idx, z in enumerate(dt_zones):
+        if idx in matched_idx:
+            continue
+        of_name = z.split("@", 1)[0]
+        for candidate in (of_name, of_name[:max_len]):
+            if remaining[candidate] > 0:
+                remaining[candidate] -= 1
+                matched_idx.add(idx)
+                break
+    matched = [z for idx, z in enumerate(dt_zones) if idx in matched_idx]
+    missing = [z for idx, z in enumerate(dt_zones) if idx not in matched_idx]
+    return matched, missing
+
+
+def fmt_names(names, limit=6):
+    """Format a list of names concisely, preserving exact names up to limit."""
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "%s, ... (+%d more)" % (", ".join(names[:limit]), len(names) - limit)
 
 
 def fans():
@@ -181,6 +340,12 @@ def set_fan(machine, index, rpm, lease=DEFAULT_LEASE, max_temp=DEFAULT_MAX_TEMP,
             allow_unknown=False, dry_run=False, start_guard=True):
     fl = fans()
     if not fl:
+        dtf = dt_fans()
+        if dtf:
+            raise control.Refused(
+                "device tree declares %d fan(s) (%s), but hwmon exposes none: fan control refused"
+                % (len(dtf), ", ".join(f["label"] for f in dtf))
+            )
         raise control.Refused("this machine has no fans the SMC reports (fanless): fan control refused")
     fan = next((f for f in fl if f["fan"] == index), None)
     if fan is None:
