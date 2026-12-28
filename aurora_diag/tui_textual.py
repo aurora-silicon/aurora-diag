@@ -824,10 +824,16 @@ class Dash(App):
 
     def render_fans(self):
         fl = self.data.get("fans") or []
-        self.query_one("#fan-note", Static).update(
-            "Fan speeds change with `aurora-diag fan set N RPM` (guarded, journalled, auto-restored) on "
-            "fans marked writable. Writes from here: select a fan target on Sensors and press e."
-            if fl else "No fans: this machine is fanless.")
+        if fl:
+            note = ("Fan speeds change with `aurora-diag fan set N RPM` (guarded, journalled, auto-restored) on "
+                    "fans marked writable. Writes from here: select a fan target on Sensors and press e.")
+        else:
+            dt_fl = fans.dt_fans()
+            if dt_fl:
+                note = "No fan channels in hwmon, but device tree declares %d fan(s)." % len(dt_fl)
+            else:
+                note = "No fans: this machine is fanless."
+        self.query_one("#fan-note", Static).update(note)
         fill(self.query_one("#t-fans", DataTable),
              [(f["label"], fmt(f["rpm"], "rpm"), fmt(f["target"]), fmt(f["min"]), fmt(f["max"]),
                chip("ok", "writable") if f["target_writable"] else chip("off", "read only")) for f in fl])

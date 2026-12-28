@@ -217,19 +217,59 @@ def thermal(readings=None):
             d = "/sys/class/thermal/" + z
             policies.append([sysfs.read(d + "/type") or z, sysfs.read(d + "/policy") or "-", sysfs.read(d + "/mode") or "-", z])
     fl = fans.fans()
+    dt_fl = fans.dt_fans()
+    dt_tz = fans.dt_thermal_zones()
+    exposed_tz = [r.get("label") or r["dev"] for r in zones] if readings is not None else fans.sysfs_thermal_zones()
     unread = [r for r in temps if not isinstance(r["value"], (int, float))]
+    if dt_tz:
+        matched_tz, missing_tz = fans.match_dt_thermal_zones(dt_tz, exposed_tz)
+        if not matched_tz:
+            tz_item = item("thermal zones", "fail",
+                           "0 of %d device-tree thermal zones exposed (missing: %s)" % (
+                               len(dt_tz), fans.fmt_names(missing_tz)))
+        elif missing_tz:
+            tz_item = item("thermal zones", "warn",
+                           "%d of %d device-tree thermal zones exposed (missing: %s), %d trip points" % (
+                               len(matched_tz), len(dt_tz), fans.fmt_names(missing_tz), len(trips)))
+        else:
+            tz_item = item("thermal zones", "ok",
+                           "%d zones (all %d device-tree zones bound), %d trip points" % (
+                               len(exposed_tz), len(dt_tz), len(trips)))
+    elif zones:
+        tz_item = item("thermal zones", "ok", "%d zones, %d trip points" % (len(zones), len(trips)))
+    elif dt_tz is not None:
+        tz_item = item("thermal zones", "absent", "no thermal zone (device tree declares no thermal-zones)")
+    else:
+        tz_item = item("thermal zones", "absent", "no thermal zone exposed")
+
+    if fl:
+        fan_summary = ", ".join("%s %s rpm" % (f["label"], f["rpm"]) for f in fl)
+        if dt_fl is not None and len(fl) < len(dt_fl):
+            fan_item = item("fans", "fail", "%d of %d device-tree fans exposed: %s" % (len(fl), len(dt_fl), fan_summary))
+        else:
+            fan_item = item("fans", "ok", fan_summary)
+    elif dt_fl:
+        fan_item = item("fans", "fail",
+                        "0 fans in hwmon, but device tree declares %d (%s)" % (
+                            len(dt_fl), ", ".join(f["label"] for f in dt_fl)))
+    elif dt_fl is not None:
+        fan_item = item("fans", "absent", "fanless (confirmed by device tree; no fan node)")
+    else:
+        fan_item = item("fans", "absent", "fanless (no fan channel in hwmon)")
+
     items = [item("temperature sensors", "ok" if temps else "absent",
                   "%d hwmon temperature channels%s" % (len(temps), (", %d unreadable" % len(unread)) if unread else "") if temps else "no hwmon temperature channel"),
-             item("thermal zones", "ok" if zones else "absent",
-                  "%d zones, %d trip points" % (len(zones), len(trips)) if zones else "no thermal zone (the device tree has no thermal-zones node for this machine)"),
+             tz_item,
              item("cooling devices", "ok" if cooling else "absent", "%d cooling devices" % len(cooling) if cooling else "no cooling device registered"),
-             item("fans", "ok" if fl else "absent", ", ".join("%s %s rpm" % (f["label"], f["rpm"]) for f in fl) if fl else "fanless (no fan channel in hwmon)")]
+             fan_item]
     if hot is None:
         num = [r for r in temps if isinstance(r["value"], (int, float))]
         if num:
             top = max(num, key=lambda r: r["value"])
             hot, name = top["value"], "%s (hwmon)" % (top.get("label") or top["attr"])
-    lvl = "fail" if (hot or 0) >= 100 else "warn" if (hot or 0) >= 90 else "ok"
+    temp_lvl = "fail" if (hot or 0) >= 100 else "warn" if (hot or 0) >= 90 else ("ok" if hot is not None else "off")
+    worst = max([LEVEL_RANK[temp_lvl]] + [LEVEL_RANK.get(i["level"], 0) for i in items])
+    lvl = {3: "fail", 2: "warn", 1: "ok", 0: "off"}[worst]
     tables = [table("Every temperature, hottest first", ("sensor", "now", "device", "id"), rows)]
     if trips:
         tables.append(table("Trip points", ("zone", "trip", "type", "temperature"), trips))
@@ -241,9 +281,13 @@ def thermal(readings=None):
         tables.append(table("Fans", ("fan", "rpm", "target", "min", "max"), [[f["label"], f["rpm"], f["target"], f["min"], f["max"]] for f in fl]))
     return section("thermal", "Thermal", items, tables,
                    headline=("%.1f C hottest\n%s" % (hot, (name or "").replace("zone:", ""))) if hot is not None else "no die temperature",
-                   spark=hot, level=lvl if hot is not None else "off",
+                   spark=hot, level=lvl,
                    facts={"zones": sorted({r.get("label") for r in zones if r.get("label")}),
-                          "cooling": sorted(c[0] for c in cooling), "fans": len(fl), "temp_channels": len(temps)})
+                          "dt_zones": dt_tz,
+                          "cooling": sorted(c[0] for c in cooling),
+                          "fans": len(fl),
+                          "dt_fans": len(dt_fl) if dt_fl is not None else None,
+                          "temp_channels": len(temps)})
 
 
 # -- CPU -----------------------------------------------------------------------

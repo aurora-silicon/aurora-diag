@@ -91,7 +91,16 @@ def summary(readings, machine):
     out["temperatures"] = {"%s %s" % (r["dev"], r.get("label") or r["attr"]): r["value"] for r in temps}
     out["thermal_zones"] = {r["label"]: r["value"] for r in readings if r["cat"] == "thermal" and r["attr"] == "temp"}
     fl = fans.fans()
-    out["fans"] = fl if fl else "none (fanless)"
+    if fl:
+        out["fans"] = fl
+    else:
+        dt_fl = fans.dt_fans()
+        if dt_fl:
+            out["fans"] = "none (missing: device tree declares %d fan(s))" % len(dt_fl)
+        elif dt_fl is not None:
+            out["fans"] = "none (fanless, confirmed by device tree)"
+        else:
+            out["fans"] = "none (fanless)"
     bat = {r["attr"]: r["value"] for r in readings if r["cat"] == "battery" and r["attr"] in ("capacity", "status", "power_now", "temp", "voltage_now")}
     if bat:
         out["battery"] = bat

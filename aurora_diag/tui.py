@@ -82,7 +82,11 @@ def overview_rows(rs, m):
             row(r.get("label") or r["id"], r["value"], r["unit"])
     fl = fans.fans()
     if not fl:
-        row("fans", "none (fanless)")
+        dt_fl = fans.dt_fans()
+        if dt_fl:
+            row("fans", "none (missing: DT declares %d)" % len(dt_fl))
+        else:
+            row("fans", "none (fanless)")
     for f in fl:
         row(f["label"], "%s rpm (target %s, %s-%s)%s" % (f["rpm"], f["target"], f["min"], f["max"],
                                                          "" if f["target_writable"] else " read-only"))

@@ -153,13 +153,24 @@ def _power(dt_pmp=False):
             else:
                 label = sysfs.read("%s/temp%s_label" % (path, m.group(1))) or ("%s/%s" % (dev, attr))
                 out_of_range.append({"sensor": label, "temp_C": c})
+    dt_zones = fans.dt_thermal_zones()
+    thermal_zone_types = fans.sysfs_thermal_zones()
+    matched_tz, missing_tz = (
+        fans.match_dt_thermal_zones(dt_zones, thermal_zone_types)
+        if dt_zones else ([], [])
+    )
     return {"bound": sorted(bindings),
             "pmp_present": bool(dt_pmp or has_pmp_dev or "pmp" in bindings),
             "sensors": len(temps),
             "ignored_inactive": ignored_inactive,
             "min_C": min(temps, default=None),
             "peak_C": max(temps, default=None),
-            "out_of_range": out_of_range}
+            "out_of_range": out_of_range,
+            "thermal_zones": len(thermal_zone_types),
+            "thermal_zone_types": sorted(thermal_zone_types),
+            "dt_thermal_zones": len(dt_zones) if dt_zones is not None else None,
+            "matched_dt_thermal_zones": matched_tz if dt_zones is not None else None,
+            "missing_dt_thermal_zones": missing_tz if dt_zones is not None else None}
 
 
 def _fans():
@@ -185,7 +196,15 @@ def _fans():
         })
         if issues:
             invalid.append("%s (%s)" % (label, ", ".join(issues)))
-    return {"present": bool(entries), "count": len(entries), "fans": entries, "invalid": invalid}
+    dt_fl = fans.dt_fans()
+    return {
+        "present": bool(entries),
+        "count": len(entries),
+        "fans": entries,
+        "invalid": invalid,
+        "dt_count": len(dt_fl) if dt_fl is not None else None,
+        "dt_fans": [f["label"] for f in dt_fl] if dt_fl is not None else None,
+    }
 
 
 def _sleep():
@@ -349,6 +368,22 @@ def gate_platform(machine, outputs=(), require_mtp=False, require_clpc=False,
                       p["sensors"], p["min_C"], p["peak_C"]))
         else:
             check("thermal.bounds", False, "no valid positive temperature sensors")
+        if p.get("dt_thermal_zones"):
+            tz_n = p.get("thermal_zones", 0)
+            dt_n = p["dt_thermal_zones"]
+            matched_tz = p.get("matched_dt_thermal_zones") or []
+            missing_tz = p.get("missing_dt_thermal_zones") or []
+            if not matched_tz:
+                check("thermal.zones", False,
+                      "device tree declares %d thermal zone(s), but 0 bound in /sys/class/thermal (missing: %s)" % (
+                          dt_n, fans.fmt_names(missing_tz)))
+            elif missing_tz:
+                check("thermal.zones", False,
+                      "%d of %d device-tree thermal zone(s) bound in /sys/class/thermal (missing: %s)" % (
+                          len(matched_tz), dt_n, fans.fmt_names(missing_tz)), "warn")
+            else:
+                check("thermal.zones", True,
+                      "%d thermal zone(s) exposed (all %d device-tree zones bound)" % (tz_n, dt_n))
         if p.get("pmp_present"):
             check("pmp", "pmp" in p["bound"],
                   "bound" if "pmp" in p["bound"] else "no bound platform device")
@@ -359,10 +394,21 @@ def gate_platform(machine, outputs=(), require_mtp=False, require_clpc=False,
                   "bound" if "clpc" in p["bound"] else "no bound platform device")
     if "fans" in details:
         fl = details["fans"]
+        dt_count = fl.get("dt_count")
         if not fl["present"]:
-            rows.append(gates._row("fans", "pass", "not applicable (fanless; no fan channels)"))
+            if dt_count:
+                check("fans", False,
+                      "device tree declares %d fan(s) (%s), but hwmon exposes 0" % (
+                          dt_count, ", ".join(fl.get("dt_fans") or [])))
+            elif dt_count == 0:
+                rows.append(gates._row("fans", "pass", "not applicable (fanless; confirmed by device tree)"))
+            else:
+                rows.append(gates._row("fans", "pass", "not applicable (fanless; no fan channels)"))
         elif fl["invalid"]:
             check("fans", False, "%d fan(s), invalid: %s" % (fl["count"], "; ".join(fl["invalid"])))
+        elif dt_count is not None and fl["count"] < dt_count:
+            check("fans", False,
+                  "device tree declares %d fan(s), hwmon exposes %d" % (dt_count, fl["count"]))
         else:
             summary = ", ".join("%s %d rpm" % (f["label"], f["rpm"]) for f in fl["fans"])
             check("fans", True, "%d fan(s) readable (%s)" % (fl["count"], summary))
