@@ -42,6 +42,21 @@ THERMAL_NAME_LENGTH = 20  # hwfact-ok: interface constant, THERMAL_NAME_LENGTH i
 DIE_ZONE = re.compile(r"(cpu|gpu|soc|die|ane|pmgr)", re.I)
 DIE_LABEL = re.compile(r"(die|soc|cpu|gpu|p-core|e-core|pcore|ecore)", re.I)
 _DT_SKIP_DIRS = frozenset({"chosen", "aliases", "reserved-memory", "__symbols__", "cpus"})
+_DT_CACHE_ROOT = "/"
+_DT_CACHE_MISS = object()
+_dt_cache = {}
+
+
+def clear_dt_cache():
+    """Clear cached live device-tree fan and thermal-zone lookups."""
+    _dt_cache.clear()
+
+
+def _dt_cache_key(kind):
+    """Return a cache key for the live root, or None for fixture roots."""
+    if sysfs.ROOT != _DT_CACHE_ROOT:
+        return None
+    return (kind, sysfs.ROOT)
 
 
 def _dt_bases():
@@ -68,10 +83,20 @@ def dt_fans():
 
     Returns a list of fan dicts when the device tree contains an enabled
     apple,smc-hwmon node ([] on a fanless Mac), or None when no device tree
-    or no enabled apple,smc-hwmon node is present.
+    or no enabled apple,smc-hwmon node is present. Live-root results are
+    cached for the process lifetime because the device tree is static while
+    the machine runs.
     """
+    cache_key = _dt_cache_key("fans")
+    if cache_key is not None:
+        cached = _dt_cache.get(cache_key, _DT_CACHE_MISS)
+        if cached is not _DT_CACHE_MISS:
+            return None if cached is None else [dict(f) for f in cached]
+
     bases = _dt_bases()
     if not bases:
+        if cache_key is not None:
+            _dt_cache[cache_key] = None
         return None
     found_hwmon = False
     out = []
@@ -121,7 +146,10 @@ def dt_fans():
 
     for base in bases:
         walk(base, "", 0)
-    return out if found_hwmon else None
+    result = tuple(dict(f) for f in out) if found_hwmon else None
+    if cache_key is not None:
+        _dt_cache[cache_key] = result
+    return None if result is None else [dict(f) for f in result]
 
 
 def dt_thermal_zones():
@@ -129,10 +157,18 @@ def dt_thermal_zones():
 
     Returns a list of zone names ([] when /thermal-zones is absent, disabled,
     or has no enabled zones carrying thermal-sensors), or None when no device
-    tree is present.
+    tree is present. Live-root results are cached for the process lifetime.
     """
+    cache_key = _dt_cache_key("thermal_zones")
+    if cache_key is not None:
+        cached = _dt_cache.get(cache_key, _DT_CACHE_MISS)
+        if cached is not _DT_CACHE_MISS:
+            return None if cached is None else list(cached)
+
     bases = _dt_bases()
     if not bases:
+        if cache_key is not None:
+            _dt_cache[cache_key] = None
         return None
     zones = set()
     for base in bases:
@@ -146,7 +182,10 @@ def dt_thermal_zones():
             if not sysfs.exists(child + "/thermal-sensors"):
                 continue
             zones.add(entry)
-    return sorted(zones)
+    result = tuple(sorted(zones))
+    if cache_key is not None:
+        _dt_cache[cache_key] = result
+    return list(result)
 
 
 def sysfs_thermal_zones():
