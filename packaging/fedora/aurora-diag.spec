@@ -2,35 +2,36 @@
 Name: aurora-diag
 Version: 0.6.0
 Release: 1%{?dist}
-Summary: Bring-up diagnostics for Apple silicon Macs (development only)
+Summary: Hardware diagnostics and support reports for Apple silicon Macs
 License: MIT
 URL: https://github.com/aurora-silicon/aurora-diag
 Source0: aurora-diag-%{commit}.tar.gz
 BuildArch: noarch
 BuildRequires: make python3
 Requires: python3
-Recommends: alsa-utils
-Recommends: python3-textual
-Recommends: vulkan-tools
-Recommends: wayland-utils
-Recommends: mesa-demos
-Recommends: iw
-Recommends: smartmontools
-Recommends: bluez
-Recommends: python3-gobject
-Recommends: gtk4
-Recommends: gstreamer1-plugins-base
-Recommends: gstreamer1-plugins-good
-Recommends: gstreamer1-plugin-gtk4
-Recommends: pipewire-gstreamer
+Suggests: alsa-utils
+Suggests: python3-textual
+Suggests: vulkan-tools
+Suggests: wayland-utils
+Suggests: mesa-demos
+Suggests: iw
+Suggests: smartmontools
+Suggests: bluez
+Suggests: python3-gobject
+Suggests: gtk4
+Suggests: gstreamer1-plugins-base
+Suggests: gstreamer1-plugins-good
+Suggests: gstreamer1-plugin-gtk4
+Suggests: pipewire-gstreamer
 
 %description
 Shows every sensor, clock, hardware block, service and GPU API (Vulkan,
 OpenGL, GLES) on Apple silicon Macs, says what works and what does not,
 changes what may be changed with a journal and automatic restore, and
-gives agents a fast pass/warn/fail check plus snapshots and diffs to
-confirm a new kernel did not regress. Development and bring-up tool: not
-installed by default.
+gives a fast pass/warn/fail check plus snapshots and diffs to confirm a
+new kernel did not regress. aurora-help writes a redacted support report
+to attach to a question or bug report, and aurora-panic-log shows the
+last panic iBoot kept for the next OS.
 
 %prep
 %autosetup -n aurora-diag-%{commit}
@@ -47,6 +48,7 @@ make install DESTDIR=%{buildroot} PREFIX=%{_prefix}
 %license LICENSE
 %doc %{_docdir}/aurora-diag
 %{_bindir}/aurora-diag
+%{_bindir}/aurora-help
 %{_bindir}/aurora-panic-log
 %{_datadir}/aurora-diag
 %{_datadir}/applications/org.aurorasilicon.Diag.desktop

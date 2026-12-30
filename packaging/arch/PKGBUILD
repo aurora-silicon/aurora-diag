@@ -1,7 +1,7 @@
 pkgname=aurora-diag
 pkgver=0.6.0
 pkgrel=1
-pkgdesc='Bring-up diagnostics and regression checks for Apple silicon Macs (development only)'
+pkgdesc='Hardware diagnostics and support reports for Apple silicon Macs'
 arch=('any')
 url='https://github.com/aurora-silicon/aurora-diag'
 license=('MIT')
