@@ -2,7 +2,7 @@
 
 A bring-up Swiss Army knife for Linux on Apple silicon Macs. It shows everything the kernel and the drivers expose, says plainly what works and what does not, changes what may be changed through one logged and reversible path, and gives agents a fast, stable way to confirm that a new kernel did not regress anything.
 
-It is a development tool. No image installs it and no package depends on it. Install it on purpose when you are testing or bringing up a machine.
+Installed by default on Aurora systems. For support threads and bug reports, run `aurora-help` to write a redacted `.txt` and `.json` report with host/user names, home paths, serial numbers, Wi-Fi names, MAC/IP addresses and UUIDs removed.
 
 ![Overview, M4 Pro](docs/screenshots/j616s-overview.png)
 
@@ -19,6 +19,7 @@ For [post-install qualification](docs/SHIPPING.md), run `sudo aurora-diag gate s
 Use `gate platform` for a quick read-only inventory or a before/after sleep comparison.
 The combined suite also runs headless GPU and media workloads.
 
+    aurora-help                          # write a redacted support report (.txt + .json) to attach to a question or bug
     aurora-diag status                   # what works: kernel, fleet, boot chain, firmware, each block reported vs working
     aurora-diag suite --json             # read-only integration verification suites with hardware-validation cell output
     aurora-diag suite --list             # list available verification suites and target cell IDs
@@ -71,6 +72,8 @@ separately. The library rows show which Vulkan and VA-API files were found.
 Omit `--no-api` to also run the Vulkan, GL and smoke probes.
 
 ## Bug reports
+
+`aurora-help` writes a redacted support report (`aurora-diag-report-<board>-<time>.txt` and `.json`, mode 0600) into the current directory (or your home directory if the current directory is not writable) and prints the paths to attach. Run `sudo aurora-help` if asked for kernel logs; when run under `sudo` from your home directory, the files remain owned by you. Pass `--stdout` or `--json` to print instead of writing files, or `-o DIR` to choose a directory.
 
 `aurora-diag report` collects the machine, kernel, firmware, GPU, Mesa, Vulkan, GL, sensors, fans, bound drivers and the last kernel errors into one JSON and one text file. Before anything is printed or written it takes out the host name, login and real names, home paths, MAC and IP addresses, the serial number, Wi-Fi network names and UUIDs. Files are named after the board (`aurora-diag-report-apple-j413-<time>`) and are readable only by their owner. Read the text file before you attach it; `--no-redact` keeps everything for local use.
 
@@ -356,7 +359,7 @@ The tests run against a fake `/sys`, `/proc` and device tree (`AURORA_DIAG_ROOT`
 
 ## Packages
 
-Opt-in packages for Fedora (`packaging/fedora`), Arch (`packaging/arch`) and NixOS (`packaging/nix`). Python 3 is the only hard dependency. Textual, vulkan-tools, alsa-utils and Mesa's demos are recommended, and PyGObject, GTK 4 and GStreamer for the privacy demo.
+Packages for Fedora (`packaging/fedora`), Arch (`packaging/arch`), Debian/Ubuntu and NixOS (`packaging/nix`). Python 3 is the only hard dependency. Textual, vulkan-tools, alsa-utils and Mesa's demos are optional helpers, and PyGObject, GTK 4 and GStreamer for the privacy demo.
 
 ## Licence
 

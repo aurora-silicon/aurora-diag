@@ -1207,3 +1207,66 @@ def main(argv=None):
             return 2
         raise
     return rc or 0
+
+
+def help_parser():
+    p = argparse.ArgumentParser(
+        prog="aurora-help",
+        description="Write a redacted Aurora support report to attach to a help thread or bug report.",
+    )
+    p.add_argument("--version", action="version", version="aurora-diag " + __version__)
+    p.add_argument("-o", "--output", metavar="DIR",
+                   help="directory to write the report files into (default: current directory, or home directory if not writable)")
+    p.add_argument("--stdout", action="store_true",
+                   help="print the redacted text report to stdout instead of writing files")
+    p.add_argument("--json", action="store_true",
+                   help="print the redacted JSON report to stdout (also writes files if -o is given)")
+    p.add_argument("--log", help=argparse.SUPPRESS)
+    return p
+
+
+def main_help(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = help_parser().parse_args(argv)
+    log.setup(stdout_json=False, path=args.log)
+    m = Machine()
+    log.event("start", version=__version__, cmd="aurora-help", argv=argv, board=m.board, euid=os.geteuid())
+    try:
+        from . import report as rp
+        rep = rp.redact(rp.build(m, summary))
+        write_files = args.output is not None or (not args.stdout and not args.json)
+        paths = None
+        if write_files:
+            if args.output is not None:
+                outdir, owner = args.output, rp.sudo_owner()
+            else:
+                outdir, owner = rp.help_output_target()
+            paths = rp.write(rep, outdir, owner=owner)
+        log.event("report", files=paths, elapsed_s=rep["elapsed_s"])
+        if args.json:
+            print(json.dumps(rep, default=str))
+            if paths:
+                print("written: %s %s" % paths, file=sys.stderr)
+        elif args.stdout:
+            sys.stdout.write(rp.text(rep))
+            if paths:
+                print("written: %s %s" % paths, file=sys.stderr)
+        else:
+            json_path, txt_path = os.path.abspath(paths[0]), os.path.abspath(paths[1])
+            print("Aurora support report written (personal data removed):")
+            print("  Text (attach this): %s" % txt_path)
+            print("  JSON:               %s" % json_path)
+            print("")
+            print("Host and user names, home paths, serial numbers, Wi-Fi names, MAC/IP")
+            print("addresses and UUIDs were removed. Look over the .txt file before")
+            print("sharing it.")
+            dm = rep.get("dmesg")
+            if os.geteuid() != 0 and isinstance(dm, dict) and "error" in dm:
+                print("Note: kernel logs need root; run 'sudo aurora-help' if asked for them.")
+    except BrokenPipeError:
+        return 0
+    except OSError as e:
+        log.event("error", cmd="aurora-help", error=str(e))
+        print("aurora-help: %s" % e, file=sys.stderr)
+        return 2
+    return 0

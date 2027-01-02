@@ -9,6 +9,7 @@ platform drivers are bound, and the kernel's recent errors and warnings.
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import socket
@@ -258,10 +259,66 @@ def _safe_name_part(value, default="unknown", drop_colons=False):
     return s[:80] or default
 
 
-def write(rep, outdir):
+def sudo_owner():
+    """When running as root under sudo, return (uid, gid) of the invoking
+    non-root user, else None."""
+    if os.geteuid() != 0:
+        return None
+    sudo_user = os.environ.get("SUDO_USER")
+    if not sudo_user or sudo_user == "root":
+        return None
+    try:
+        pw = pwd.getpwnam(sudo_user)
+    except KeyError:
+        return None
+    if pw.pw_uid == 0:
+        return None
+    return (pw.pw_uid, pw.pw_gid)
+
+
+def help_output_target():
+    """Choose the default (outdir, owner) for `aurora-help`.
+
+    Prefers the current directory when it is writable (and owned by the
+    invoking user under sudo), otherwise falls back to the home directory.
+    """
+    owner = sudo_owner()
+    cwd = os.getcwd()
+    if owner is not None:
+        uid, _ = owner
+        try:
+            if os.stat(cwd).st_uid == uid:
+                return cwd, owner
+        except OSError:
+            pass
+        try:
+            home = pwd.getpwuid(uid).pw_dir
+            if home and os.path.isdir(home) and os.stat(home).st_uid == uid:
+                return home, owner
+        except (KeyError, OSError):
+            pass
+        return cwd, None
+    if os.access(cwd, os.W_OK):
+        return cwd, None
+    home = os.path.expanduser("~")
+    if home and os.path.isdir(home) and os.access(home, os.W_OK):
+        return home, None
+    return cwd, None
+
+
+def write(rep, outdir, owner=None):
     """Writes the JSON and text report (mode 0600). Files are named after
-    the board, not the host, so the names carry nothing personal."""
+    the board, not the host, so the names carry nothing personal.
+
+    When running as root and ``owner=(uid, gid)`` is given, the written files
+    are chowned to ``owner`` only if ``outdir`` is already owned by ``uid``.
+    """
     os.makedirs(outdir, exist_ok=True)
+    chown_to = None
+    if owner is not None and os.geteuid() == 0:
+        uid, gid = owner
+        if os.stat(outdir).st_uid == uid:
+            chown_to = (uid, gid)
     board = _safe_name_part((rep.get("machine") or {}).get("board"), default="unknown")
     generated = _safe_name_part(rep.get("generated"), default="unknown", drop_colons=True)
     stem = os.path.join(outdir, "aurora-diag-report-%s-%s" % (board, generated))
@@ -270,6 +327,8 @@ def write(rep, outdir):
         fd = os.open(path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
+            if chown_to is not None:
+                os.fchown(fd, chown_to[0], chown_to[1])
         except Exception:
             os.close(fd)
             raise
