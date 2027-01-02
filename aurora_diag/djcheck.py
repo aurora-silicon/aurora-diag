@@ -265,7 +265,10 @@ class Check:
         bt = boot_time() or 0
         if self.kind == "fedora":
             m = re.match(r"^\d+\.\d+\.\d+-(\d+)\.fc\d+\.aurora", rel)
-            if m:
+            # The shared kernel, from 7.4 on, is newer than every numbered build.
+            if re.match(r"^\d+\.\d+\.\d+(-rc\d+)?-aurora\d+$", rel):
+                self.row(g, "kernel-aurora >= -%d" % MIN_KERNEL_RELEASE, PASS, "running %s" % rel)
+            elif m:
                 n = int(m.group(1))
                 self.row(g, "kernel-aurora >= -%d" % MIN_KERNEL_RELEASE, PASS if n >= MIN_KERNEL_RELEASE else FAIL,
                          "running %s" % rel + ("" if n >= MIN_KERNEL_RELEASE else ": update and reboot"))

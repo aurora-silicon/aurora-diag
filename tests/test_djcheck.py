@@ -101,6 +101,18 @@ class LinuxAurora(unittest.TestCase):
                 self.assertEqual(djcheck.verdict(c.rows), result)
 
 
+class KernelAurora(unittest.TestCase):
+    def test_the_shared_kernel_counts_as_new_enough(self):
+        for release, result in (("7.3.0-26.fc44.aurora.aarch64", "FAIL"), ("7.3.0-90.fc44.aurora.aarch64", "PASS"),
+                                ("7.4.0-aurora29", "PASS"), ("7.5.0-rc1-aurora1", "PASS"),
+                                ("7.4.0-aurora29-local", "WARN"), ("7.4.0-400.asahi.fc45.aarch64", "WARN")):
+            c = djcheck.Check(None, str, "fedora")
+            with self.subTest(release), mock.patch.object(djcheck.platform, "release", lambda: release), \
+                 mock.patch.object(djcheck, "run", lambda *a, **kw: (0, "")):
+                c.kernel()
+                self.assertEqual(djcheck.verdict(c.rows), result)
+
+
 class Tone(unittest.TestCase):
     def test_tone_level(self):
         with tempfile.TemporaryDirectory() as d:
