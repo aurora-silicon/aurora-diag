@@ -73,6 +73,23 @@ class SuiteStorageTest(unittest.TestCase):
                     self.assertNotIn("cell", other)
                     self.assertEqual(other["level"], "fail" if state == "dead" else "pass")
 
+    def test_multipath_namespace_belongs_to_the_second_controller(self):
+        pcie = "/sys/class/nvme/nvme1/"
+        _write(self.root, pcie + "transport", "pcie")
+        _write(self.root, pcie + "state", "live")
+        _write(self.root, pcie + "hwmon1/temp1_input", "38000")
+        _write(self.root, pcie + "nvme2c1n7/nsid", "7")
+        _write(self.root, "/sys/block/nvme2c1n7/size", "2097152")
+        _write(self.root, pcie + "nvme2c1n7p1/partition", "1")
+        doc = self.storage()
+        self.assertEqual(doc["cells"]["nvme"]["hv_state"], "working")
+        storage = doc["suites"]["storage"]
+        other = next(c for c in storage["details"]["nvme"] if c["name"] == "nvme1")
+        self.assertEqual(other["namespaces"], [{"name": "nvme2c1n7", "size_gib": 1.0}])
+        row = next(r for r in storage["checks"] if r["name"] == "storage.nvme1")
+        self.assertEqual(row["level"], "pass")
+        self.assertNotIn("cell", row)
+
     def test_unidentified_internal_nvme_is_untested(self):
         for transport in ("pcie", ""):
             with self.subTest(transport=transport):

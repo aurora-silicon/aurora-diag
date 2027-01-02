@@ -52,7 +52,7 @@ def _nvme_inventory(timeout):
         queues = sysfs.read_int(d + "/queue_count")
         ns_list = []
         for entry in sysfs.listdir(d):
-            if re.fullmatch(r"nvme\d+n\d+", entry):
+            if re.fullmatch(r"nvme\d+(?:c\d+)?n\d+", entry):
                 sectors = sysfs.read_int("/sys/block/%s/size" % entry)
                 ns_list.append({
                     "name": entry,
